@@ -1183,11 +1183,104 @@ button {
   color: var(--system-on-primary, #ffffff);
 }
 
-/* Input focus styles */
+.form-select {
+  min-height: 38px;
+  background-color: var(--system-panel);
+  color: var(--system-text);
+  border-color: var(--select-border, var(--bs-border-color));
+  border-radius: 8px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.form-select-sm {
+  min-height: 32px;
+}
+
+:root[data-theme='dark'] .form-select {
+  --select-border: var(--wf-border);
+  --bs-form-select-bg-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23abb8ca' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+.form-select:enabled:hover {
+  border-color: var(--system-muted);
+}
+
 .form-control:focus,
 .form-select:focus {
   border-color: var(--system-primary);
   box-shadow: 0 0 0 3px var(--system-primary-soft);
+}
+
+.form-select:disabled {
+  background-color: var(--bs-secondary-bg);
+  color: var(--system-muted);
+  cursor: not-allowed;
+}
+
+@supports (appearance: base-select) {
+  .form-select:where(:not([multiple], [size])),
+  .form-select:where(:not([multiple], [size]))::picker(select) {
+    appearance: base-select;
+  }
+
+  .form-select:where(:not([multiple], [size])) {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-inline-end: 12px;
+    background-image: none;
+  }
+
+  .form-select::picker-icon {
+    flex: 0 0 16px;
+    height: 16px;
+    margin-inline-start: auto;
+    background: var(--bs-form-select-bg-img) center / contain no-repeat;
+    content: '';
+  }
+
+  .form-select:open {
+    border-color: var(--system-primary);
+  }
+
+  .form-select:open::picker-icon {
+    rotate: 180deg;
+  }
+
+  .form-select::picker(select) {
+    max-block-size: min(19rem, 45vh);
+    margin-block: 4px;
+    padding: 4px;
+    overflow: auto;
+    background: var(--system-panel);
+    color: var(--system-text);
+    border: 1px solid var(--select-border, var(--bs-border-color));
+    border-radius: 10px;
+    box-shadow: var(--system-shadow);
+  }
+
+  .form-select:where(:not([multiple], [size])) option {
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .form-select:where(:not([multiple], [size])) option:checked,
+  .form-select:where(:not([multiple], [size])) option:enabled:is(:hover, :focus-visible) {
+    background-color: var(--system-primary-soft);
+    color: var(--sidebar-ink);
+  }
+
+  .form-select:where(:not([multiple], [size])) option:disabled {
+    color: var(--system-muted);
+  }
+
+  .form-select:where(:not([multiple], [size])) option:focus-visible {
+    outline: 2px solid var(--system-primary);
+    outline-offset: -2px;
+  }
 }
 
 /* Modal custom styles */
