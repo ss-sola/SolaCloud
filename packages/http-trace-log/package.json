@@ -3,5 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "main": "index.cjs",
-  "types": "index.d.cts"
+  "types": "index.d.cts",
+  "devDependencies": {
+    "@nest-cloud/sdk": "file:../../../NestCloud-Sdk",
+    "@types/express": "^5.0.6"
+  }
 }
