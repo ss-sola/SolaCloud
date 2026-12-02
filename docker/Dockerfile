@@ -20,16 +20,7 @@ RUN pnpm install --frozen-lockfile
 FROM workspace AS service-build
 ARG SERVICE
 RUN cd "apps/$SERVICE" && printf '%s\n' '{"extends":"./tsconfig.json","exclude":["src/__tests__","**/*.spec.ts","**/*.test.ts"]}' > tsconfig.build.json && pnpm run build
-# Keep the workspace root in Node's resolution path: services import shared
-# runtime dependencies declared by the root package as well as their own.
-RUN mkdir /build/runtime \
-    && cp --parents package.json pnpm-*.yaml apps/*/package.json packages/*/package.json web/*/package.json /build/runtime/ \
-    && cp -r packages/. /build/runtime/packages/ \
-    && cp -r "apps/$SERVICE/dist" "/build/runtime/apps/$SERVICE/" \
-    && if [ -d "apps/$SERVICE/runtime" ]; then cp -r "apps/$SERVICE/runtime" "/build/runtime/apps/$SERVICE/"; fi \
-    && cd /build/runtime \
-    && npm pkg delete scripts.prepare \
-    && pnpm --filter sola-cloud --filter "${SERVICE}..." install --offline --prod --frozen-lockfile
+RUN pnpm --filter "$SERVICE" --fail-if-no-match deploy --prefer-offline --prod "/build/runtime/apps/$SERVICE"
 
 FROM node:24-bookworm-slim AS service-image
 ARG SERVICE
