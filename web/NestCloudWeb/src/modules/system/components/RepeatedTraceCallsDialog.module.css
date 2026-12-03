@@ -1,0 +1,111 @@
+.summary,
+.totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.summary {
+  justify-content: space-between;
+  margin-bottom: 0.875rem;
+}
+
+.totals strong {
+  font-size: 0.875rem;
+}
+
+.panels {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+
+.calls {
+  display: grid;
+  gap: 0.25rem;
+  max-height: min(31rem, 58dvh);
+  margin: 0;
+  padding: 0.375rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--system-bg) 48%, var(--system-panel));
+}
+
+.call {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--system-text);
+  text-align: start;
+}
+
+.call:hover {
+  background: var(--system-panel);
+}
+
+.call[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--bs-success, #22a06b) 14%, var(--system-panel));
+}
+
+.call:focus-visible {
+  outline: 2px solid var(--bs-success, #22a06b);
+  outline-offset: -2px;
+}
+
+.order,
+.time,
+.duration {
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Microsoft YaHei', monospace;
+}
+
+.order {
+  font-size: 0.875rem;
+}
+
+.status,
+.duration {
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.time,
+.duration {
+  color: var(--system-muted);
+  font-size: 0.75rem;
+}
+
+.detail h4 {
+  margin: 0 0 0.625rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.empty {
+  margin: 0;
+  padding: 1rem;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--system-bg) 28%, var(--system-panel));
+  color: var(--system-muted);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 720px) {
+  .panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .calls {
+    max-height: min(12rem, 33dvh);
+  }
+}

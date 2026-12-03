@@ -1,0 +1,91 @@
+.form {
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--system-border);
+  border-radius: 8px;
+  background: var(--system-panel);
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field {
+  display: grid;
+  flex: 0 1 9rem;
+  gap: 4px;
+  min-width: min(100%, 7.5rem);
+  color: var(--system-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.field :is(input, select) {
+  min-height: 34px;
+}
+
+.service {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+.status {
+  flex-basis: 7.5rem;
+}
+
+.dates {
+  flex: 0 1 18rem;
+  min-width: min(100%, 16rem);
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+}
+
+.actions button {
+  min-height: 34px;
+}
+
+.error {
+  margin: 6px 0 0;
+  color: var(--bs-danger-text-emphasis, #a12437);
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 640px) {
+  .form {
+    padding-inline: 10px;
+  }
+
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .field {
+    min-width: 0;
+    max-width: none;
+  }
+
+  .service,
+  .dates,
+  .actions {
+    grid-column: 1 / -1;
+  }
+
+  .actions {
+    justify-content: end;
+  }
+
+  .dates {
+    min-width: 0;
+  }
+}

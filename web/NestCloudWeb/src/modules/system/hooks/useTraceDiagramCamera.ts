@@ -7,6 +7,8 @@ type Contact = { start: Point; point: Point };
 export const MIN_TRACE_ZOOM = 0.25;
 export const MAX_TRACE_ZOOM = 2;
 const DRAG_THRESHOLD = 5;
+const LOCATE_DURATION_MS = 360;
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 
 function frameAxis(available: number, extent: number, anchor: number, zoom: number) {
   const space = available - extent * zoom;
@@ -25,13 +27,25 @@ export function useTraceDiagramCamera(
   const suppressClick = useRef(false);
   const dragging = useRef(false);
   const framing = useRef<'initial' | 'fit' | 'manual'>('initial');
+  const motionFrame = useRef<number | undefined>(undefined);
   const previousEntry = useRef<Point | undefined>(undefined);
   const entryX = entry?.x;
   const entryY = entry?.y;
 
-  function update(next: Camera) {
+  function stopMotion() {
+    if (motionFrame.current === undefined) return;
+    window.cancelAnimationFrame(motionFrame.current);
+    motionFrame.current = undefined;
+  }
+
+  function applyCamera(next: Camera) {
     current.current = next;
     setCamera(next);
+  }
+
+  function update(next: Camera) {
+    stopMotion();
+    applyCamera(next);
   }
 
   useLayoutEffect(() => {
@@ -93,6 +107,7 @@ export function useTraceDiagramCamera(
 
     area.addEventListener('wheel', wheel, { passive: false });
     return () => {
+      stopMotion();
       resize.disconnect();
       area.removeEventListener('wheel', wheel);
     };
@@ -124,16 +139,36 @@ export function useTraceDiagramCamera(
     update({ ...before, x: before.x + x, y: before.y + y });
   }
 
-  function centerOn(x: number, y: number) {
+  function centerOn(x: number, y: number, behavior: 'instant' | 'smooth' = 'instant') {
     const area = viewport.current;
     if (!area) return;
     framing.current = 'manual';
-    const zoom = current.current.zoom < 0.85 ? 1 : current.current.zoom;
-    update({
+    const from = current.current;
+    const zoom = from.zoom < 0.85 ? 1 : from.zoom;
+    const target = {
       x: area.clientWidth / 2 - x * zoom,
       y: area.clientHeight / 2 - y * zoom,
       zoom,
-    });
+    };
+    if (behavior !== 'smooth' || window.matchMedia?.(REDUCED_MOTION).matches) {
+      update(target);
+      return;
+    }
+
+    stopMotion();
+    if (from.x === target.x && from.y === target.y && from.zoom === target.zoom) return;
+    const startedAt = performance.now();
+    function step(now: number) {
+      const progress = Math.max(0, Math.min(1, (now - startedAt) / LOCATE_DURATION_MS));
+      const eased = progress * progress * (3 - 2 * progress);
+      applyCamera({
+        x: from.x + (target.x - from.x) * eased,
+        y: from.y + (target.y - from.y) * eased,
+        zoom: from.zoom + (target.zoom - from.zoom) * eased,
+      });
+      motionFrame.current = progress < 1 ? window.requestAnimationFrame(step) : undefined;
+    }
+    motionFrame.current = window.requestAnimationFrame(step);
   }
 
   function localPoint(event: PointerEvent<HTMLDivElement>): Point {
@@ -151,6 +186,7 @@ export function useTraceDiagramCamera(
 
   function pointerDown(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || contacts.current.size >= 2) return;
+    stopMotion();
     const point = localPoint(event);
     if (!contacts.current.size) suppressClick.current = false;
     contacts.current.set(event.pointerId, { start: point, point });

@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTraceDiagramCamera } from '../modules/system/hooks/useTraceDiagramCamera';
 
@@ -21,6 +21,9 @@ function Diagram() {
         }}
       >
         节点
+      </button>
+      <button type="button" onClick={() => controls.centerOn(320, 210, 'smooth')}>
+        定位
       </button>
     </div>
   );
@@ -117,5 +120,50 @@ describe('trace diagram camera', () => {
     expect(read()).toEqual({ zoom: 1.5, x: 115, y: -15 });
     fireEvent.pointerCancel(viewport, { pointerId: 1 });
     expect(viewport.dataset.panning).toBeUndefined();
+  });
+
+  it('moves through intermediate frames and cancels a new flight when the user zooms', () => {
+    let frame: FrameRequestCallback | undefined;
+    vi.spyOn(performance, 'now').mockReturnValue(1000);
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    const cancel = vi.fn(() => {
+      frame = undefined;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancel);
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const { viewport, read } = scene();
+    const locate = viewport.querySelector<HTMLButtonElement>('button:last-child')!;
+    fireEvent.click(locate);
+    expect(read()).toEqual({ x: 100, y: 0, zoom: 1 });
+    act(() => {
+      frame?.(1180);
+    });
+    expect(read()).toEqual({ x: -10, y: -30, zoom: 1 });
+    act(() => {
+      frame?.(1360);
+    });
+    expect(read()).toEqual({ x: -120, y: -60, zoom: 1 });
+
+    fireEvent(
+      viewport,
+      new WheelEvent('wheel', { clientX: 30, clientY: 50, deltaY: -30, cancelable: true }),
+    );
+    fireEvent.click(locate);
+    fireEvent.wheel(viewport, { clientX: 150, deltaY: 20, cancelable: true });
+    expect(cancel).toHaveBeenCalledWith(1);
+    expect(frame).toBeUndefined();
+  });
+
+  it('centers immediately when reduced motion is enabled', () => {
+    const request = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', request);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const { viewport, read } = scene();
+    fireEvent.click(viewport.querySelector<HTMLButtonElement>('button:last-child')!);
+    expect(read()).toEqual({ x: -120, y: -60, zoom: 1 });
+    expect(request).not.toHaveBeenCalled();
   });
 });

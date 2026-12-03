@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 import type { TraceLogEntry } from '../modules/system/api/traceLogApi';
 import {
   buildTraceCallTree,
+  buildTraceCallView,
   formatTraceRequest,
+  buildUniqueTraceCallGraph,
   layoutTraceCallTree,
   listUncollectedTargets,
+  numberTraceCalls,
   orderTraceLogEntries,
   parseLog,
   summarizeTraceLog,
   TRACE_NODE_SIZE,
+  traceCallStatus,
 } from '../modules/system/utils/traceLogPresentation';
 
 const log = (fields: object, logger: string) =>
@@ -16,6 +20,29 @@ const log = (fields: object, logger: string) =>
   logger +
   '] ' +
   JSON.stringify(fields);
+
+const span = (n: number) => n.toString(16).padStart(16, '0');
+
+function row(
+  service: string,
+  entryId: string,
+  spanId: number,
+  context: string,
+  fields: object,
+): TraceLogEntry {
+  return {
+    entryId,
+    service,
+    instance: service,
+    instanceAddress: null,
+    level: 'INFO',
+    timestampNs: '1795269821009000000',
+    message: log(fields, context).replace(
+      'traceId=0123 spanId=abcd',
+      'traceId=' + 'a'.repeat(32) + ' spanId=' + span(spanId),
+    ),
+  };
+}
 
 describe('trace log presentation', () => {
   it.each([true, false])(
@@ -123,27 +150,6 @@ describe('trace log presentation', () => {
 });
 
 it('draws parallel calls under the recorded parent and groups exception logs into the service node', () => {
-  const span = (n: number) => n.toString(16).padStart(16, '0');
-  function row(
-    service: string,
-    entryId: string,
-    spanId: number,
-    context: string,
-    fields: object,
-  ): TraceLogEntry {
-    return {
-      entryId,
-      service,
-      instance: service,
-      instanceAddress: null,
-      level: 'INFO',
-      timestampNs: '1795269821000000000',
-      message: log(fields, context).replace(
-        'traceId=0123 spanId=abcd',
-        'traceId=' + 'a'.repeat(32) + ' spanId=' + span(spanId),
-      ),
-    };
-  }
   const roots = buildTraceCallTree([
     row('rag-service', 'leaf', 5, 'ServiceRequestLog', { parentSpanId: span(4), priority: 'high' }),
     row('system-service', 'exception', 3, 'GlobalExceptionFilter', {}),
@@ -206,7 +212,526 @@ it('draws parallel calls under the recorded parent and groups exception logs int
     },
   ]);
   const ports = [...new Set(fanout.edges.map((edge) => edge.from.x))];
+  expect(ports).toHaveLength(30);
   expect(ports[0] - 7).toBeGreaterThan(fanout.nodes[0].x);
   expect(ports.at(-1)! + 7).toBeLessThan(fanout.nodes[0].x + TRACE_NODE_SIZE.width);
-  expect(ports.slice(1).every((x, index) => x - ports[index] > 14)).toBe(true);
+  expect(ports.slice(1).every((x, index) => x - ports[index] > 8)).toBe(true);
+});
+
+it('shows nested and parallel methods from summaries and keeps cross-service span ancestry', () => {
+  const system = 'system-service';
+  const downstream = 'middleware-service';
+  const startedAt = 1795269821000;
+  const method = { kind: 'method', outcome: 'succeeded', durationMs: 4 };
+  const request = row(system, 'request', 1, 'SystemRequestLog', { startedAtMs: startedAt });
+  const outer = row(system, 'parent-method', 2, 'TraceMethod', {
+    ...method,
+    name: 'FileService.lookup',
+    parentSpanId: span(1),
+    startedAtMs: startedAt + 1,
+  });
+  const earlier = row(system, 'earlier-method', 3, 'TraceMethod', {
+    ...method,
+    name: 'FileService.load',
+    parentSpanId: span(2),
+    startedAtMs: startedAt + 2,
+  });
+  const later = row(system, 'later-method', 4, 'TraceMethod', {
+    ...method,
+    name: 'FileService.map',
+    outcome: 'failed',
+    parentSpanId: span(2),
+    startedAtMs: startedAt + 3,
+  });
+  const rpcStart = row(system, 'rpc-start', 3, 'RemoteClientBase', { spanId: span(5) });
+  const rpcFinish = row(system, 'rpc-finish', 1, 'RemoteClientBase', {
+    spanId: span(5),
+    parentSpanId: span(3),
+    durationMs: 5,
+  });
+  const downstreamRequest = row(downstream, 'downstream', 6, 'ServiceRequestLog', {
+    parentSpanId: span(5),
+  });
+  const roots = buildTraceCallTree([
+    later,
+    outer,
+    request,
+    earlier,
+    rpcStart,
+    rpcFinish,
+    downstreamRequest,
+    row(system, 'ordinary', 2, 'FileService', { parentSpanId: span(6) }),
+  ]);
+
+  expect(roots.map(({ id }) => id)).toEqual([span(1)]);
+  const parent = roots[0].children[0];
+  expect(parent.row.entry).toBe(outer);
+  expect(parent.children.map(({ id }) => id)).toEqual([span(3), span(4)]);
+  const [firstMethod, failedMethod] = parent.children;
+  expect(firstMethod.row.parsed.methodName).toBe('FileService.load');
+  expect(firstMethod.row.timestampNs).toBe(`${startedAt + 2}000000`);
+  expect(traceCallStatus(failedMethod.row.parsed, failedMethod.row.entry.level)).toBe('failed');
+  expect(summarizeTraceLog(later.message)).toBe('FileService.map · 失败 · 4 ms');
+  expect(firstMethod.children[0].row.entry).toBe(rpcFinish);
+  expect(firstMethod.children[0].children[0].row.entry).toBe(downstreamRequest);
+  const grouped = layoutTraceCallTree(roots);
+  expect(grouped.groups.map(({ id }) => id)).toEqual([span(1), span(6)]);
+  expect(grouped.edges.find(({ id }) => id === span(4))).toMatchObject({
+    kind: 'inside',
+    failed: true,
+  });
+  expect(grouped.edges.find(({ id }) => id === span(6))).toMatchObject({
+    kind: 'between',
+    parentId: span(5),
+  });
+  expect(grouped.nodes.find(({ node }) => node.id === span(5))?.groupId).toBe(span(1));
+  const branchPositions = grouped.nodes.filter(({ node }) => [span(3), span(4)].includes(node.id));
+  expect(branchPositions[0].y).toBe(branchPositions[1].y);
+  expect(branchPositions[0].x + branchPositions[0].width).toBeLessThan(branchPositions[1].x);
+  const failedRpc = row(system, 'failed-rpc', 3, 'RemoteClientBase', {
+    spanId: span(7),
+    traceMethodRpc: true,
+    outcome: 'failed',
+  });
+  expect(traceCallStatus(parseLog(failedRpc.message), 'WARN')).toBe('failed');
+});
+
+it('keeps separate service invocations in separate non-overlapping background areas', () => {
+  const service = 'middleware-service';
+  const roots = buildTraceCallTree([
+    row(service, 'first-request', 1, 'ServiceRequestLog', {}),
+    row(service, 'first-method', 2, 'TraceMethod', {
+      kind: 'method',
+      name: 'FileService.lookup',
+      parentSpanId: span(1),
+    }),
+    row(service, 'parallel-http', 3, 'ServiceRequestLog', { parentSpanId: span(2) }),
+    row('rag-service', 'another-http', 4, 'ServiceRequestLog', { parentSpanId: span(2) }),
+    row(service, 'second-method', 5, 'TraceMethod', {
+      kind: 'method',
+      name: 'FileService.lookup',
+      parentSpanId: span(3),
+    }),
+  ]);
+  const { groups, nodes } = layoutTraceCallTree(roots);
+  const [first, reentered, other] = groups;
+  expect(groups.map(({ id }) => id)).toEqual([span(1), span(3), span(4)]);
+  expect(first.y + first.height).toBeLessThan(reentered.y);
+  expect(reentered.x + reentered.width).toBeLessThan(other.x);
+  expect(nodes.find(({ node }) => node.id === span(5))?.groupId).toBe(span(3));
+});
+
+it('numbers nodes by recorded starts across branches and uses parent-first order for ties or clock skew', () => {
+  const service = 'system-service';
+  const start = 1795269821000;
+  function method(id: number, parent: number, offset: number) {
+    return row(service, `method-${id}`, id, 'TraceMethod', {
+      kind: 'method',
+      name: `FileService.step${id}`,
+      parentSpanId: span(parent),
+      startedAtMs: start + offset,
+    });
+  }
+  const graph = buildTraceCallTree([
+    method(6, 4, 2), // Downstream clock places the child before its parent.
+    method(5, 3, 9),
+    method(4, 2, 4),
+    method(3, 2, 4),
+    method(2, 1, 1),
+    row(service, 'request', 1, 'SystemRequestLog', { startedAtMs: start }),
+  ]);
+  const numbers = [...numberTraceCalls(graph)];
+  expect(numbers).toEqual([1, 2, 3, 4, 6, 5].map((id, index) => [span(id), index + 1]));
+});
+
+it('keeps a method with an uncollected parent separate from historical gateway targets', () => {
+  const gateway = row('gateway-service', 'legacy-gateway', 1, 'GatewayProxyService', {
+    service: 'system-service',
+    instance: 'system-service',
+  });
+  const method = row('system-service', 'method', 2, 'TraceMethod', {
+    kind: 'method',
+    name: 'FileService.lookup',
+    parentSpanId: span(3),
+  });
+  const roots = buildTraceCallTree([method, gateway]);
+  expect(roots.map(({ id }) => id)).toEqual([span(1), span(2)]);
+  expect(roots[1].missingParent).toBe(true);
+  expect(roots[0].children).toEqual([]);
+});
+
+function callViewFixture() {
+  const source = 'rag-service';
+  const downstream = 'middleware-service';
+  return buildTraceCallTree([
+    row(source, 'ingress', 1, 'ServiceRequestLog', {}),
+    row(source, 'outer', 2, 'TraceMethod', {
+      kind: 'method',
+      outcome: 'failed',
+      name: 'KnowledgeService.ingestAttachments',
+      parentSpanId: span(1),
+    }),
+    row(source, 'lookup', 3, 'TraceMethod', {
+      kind: 'method',
+      name: 'KnowledgeService.resolveAttachment',
+      parentSpanId: span(2),
+    }),
+    row(source, 'rpc', 3, 'RemoteClientBase', {
+      spanId: span(4),
+      parentSpanId: span(3),
+      traceMethodRpc: true,
+    }),
+    row(downstream, 'downstream', 5, 'ServiceRequestLog', { parentSpanId: span(4) }),
+    row(downstream, 'file', 6, 'TraceMethod', {
+      kind: 'method',
+      name: 'FileService.getDetail',
+      parentSpanId: span(5),
+    }),
+  ]);
+}
+
+it('filters selected full method names and preserves original execution numbers and downstream branches', () => {
+  const roots = callViewFixture();
+  const view = buildTraceCallView(
+    roots,
+    new Set(['KnowledgeService.ingestAttachments', 'KnowledgeService.resolveAttachment']),
+  );
+  const graph = layoutTraceCallTree(view.roots, view);
+  expect(graph.nodes.map(({ node }) => node.id)).toEqual([1, 4, 5, 6].map(span));
+  expect([...graph.numbers]).toEqual([...numberTraceCalls(roots)]);
+  expect(roots[0].children[0].id).toBe(span(2));
+  expect(view.methodCount).toBe(3);
+  expect(view.visibleMethodCount).toBe(1);
+  expect(view.methods).toEqual([
+    { name: 'KnowledgeService.ingestAttachments', count: 1 },
+    { name: 'KnowledgeService.resolveAttachment', count: 1 },
+    { name: 'FileService.getDetail', count: 1, visibleId: span(6) },
+  ]);
+  expect(graph.edges.find(({ id }) => id === span(4))).toMatchObject({
+    parentId: span(1),
+    viaHidden: 2,
+    failed: true,
+  });
+  expect(graph.edges.find(({ id }) => id === span(5))?.viaHidden).toBeUndefined();
+});
+
+it('preserves a downstream service when filtering its orphan method ancestor', () => {
+  const roots = buildTraceCallTree([
+    row('rag-service', 'orphan', 1, 'TraceMethod', {
+      kind: 'method',
+      name: 'KnowledgeService.lookup',
+      parentSpanId: span(99),
+    }),
+    row('middleware-service', 'downstream', 2, 'ServiceRequestLog', { parentSpanId: span(1) }),
+  ]);
+  const view = buildTraceCallView(roots, new Set(['KnowledgeService.lookup']));
+  expect(view.roots).toMatchObject([{ id: span(2), viaHidden: 1, missingParent: true }]);
+  expect(buildTraceCallView(roots, new Set()).visibleMethodCount).toBe(1);
+});
+
+function repeatedMethod(id: number, parent: number, name: string, failed = false) {
+  return row('rag-service', `method-${id}`, id, 'TraceMethod', {
+    kind: 'method',
+    name,
+    outcome: failed ? 'failed' : 'succeeded',
+    parentSpanId: span(parent),
+    startedAtMs: 1795269822000 + id,
+  });
+}
+
+it('shows one node per method while keeping all 50 invocations and their downstream work', () => {
+  const lookup = 'KnowledgeService.lookup';
+  const roots = buildTraceCallTree([
+    row('rag-service', 'entry', 1, 'ServiceRequestLog', {}),
+    ...Array.from({ length: 50 }, (_, index) => {
+      const id = index + 2;
+      return [
+        repeatedMethod(id, 1, lookup, index === 10),
+        repeatedMethod(id + 50, id, 'KnowledgeService.validate'),
+      ];
+    }).flat(),
+    row('middleware-service', 'downstream', 102, 'ServiceRequestLog', {
+      parentSpanId: span(46),
+      startedAtMs: 1795269822102,
+    }),
+  ]);
+  const view = buildTraceCallView(roots, new Set());
+  const graph = buildUniqueTraceCallGraph(view);
+  expect(graph.nodes.map(({ node }) => node.id)).toEqual([1, 2, 52, 102].map(span));
+  expect(graph.callsByNode.get(span(2))).toHaveLength(50);
+  expect(graph.callsByNode.get(span(52))).toHaveLength(50);
+  expect(graph.callsByNode.get(span(2))?.[0].row.parsed.fields?.outcome).toBe('succeeded');
+  expect(graph.nodes[1].node.row.parsed.fields?.outcome).toBe('failed');
+  expect(graph.edges.find(({ targetId }) => targetId === span(2))?.failed).toBe(true);
+  expect(
+    graph.edges.some(({ parentId, targetId }) => parentId === span(2) && targetId === span(102)),
+  ).toBe(true);
+  expect(graph.steps).toHaveLength(102);
+  expect(
+    graph.steps.filter(({ visualId }) => visualId === span(2)).map(({ number }) => number),
+  ).toEqual(Array.from({ length: 50 }, (_, index) => index + 2));
+  expect(graph.steps.find(({ node }) => node.id === span(46))).toMatchObject({
+    number: 46,
+    visualId: span(2),
+    edgeId: span(2),
+  });
+  expect(roots[0].children).toHaveLength(50);
+  expect(graph.numbers).toEqual(view.numbers);
+});
+
+it('retains different real callers and recursive edges when method nodes are deduplicated', () => {
+  const roots = buildTraceCallTree([
+    row('rag-service', 'entry', 1, 'ServiceRequestLog', {}),
+    repeatedMethod(2, 1, 'KnowledgeService.outer'),
+    repeatedMethod(3, 2, 'KnowledgeService.inner'),
+    repeatedMethod(4, 3, 'KnowledgeService.outer'),
+    repeatedMethod(5, 4, 'KnowledgeService.outer'),
+    repeatedMethod(6, 1, 'KnowledgeService.inner'),
+  ]);
+  const graph = buildUniqueTraceCallGraph(buildTraceCallView(roots, new Set()));
+  expect(graph.nodes.map(({ node }) => node.id)).toEqual([1, 2, 3].map(span));
+  expect(graph.edges.map(({ parentId, targetId }) => [parentId, targetId])).toEqual(
+    [
+      [1, 2],
+      [2, 3],
+      [3, 2],
+      [2, 2],
+      [1, 3],
+    ].map((pair) => pair.map(span)),
+  );
+  expect(new Set(graph.edges.map(({ id }) => id)).size).toBe(5);
+  for (const id of [4, 5, 6]) {
+    const step = graph.steps.find(({ node }) => node.id === span(id))!;
+    const edge = graph.edges.find(({ id }) => id === step.edgeId)!;
+    expect(edge.path).toMatch(/^M /);
+    expect(edge.bounds).toBeDefined();
+    expect(edge.targetId).toBe(step.visualId);
+    expect(edge.from).not.toEqual(edge.to);
+  }
+});
+
+it('combines one service method across instances while keeping another service and indirect links separate', () => {
+  const name = 'KnowledgeService.lookup';
+  const roots = buildTraceCallTree([
+    row('rag-service', 'entry', 1, 'ServiceRequestLog', {}),
+    repeatedMethod(2, 1, name),
+    { ...repeatedMethod(3, 1, name), instance: 'different-instance' },
+    repeatedMethod(4, 1, 'KnowledgeService.parent'),
+    repeatedMethod(5, 4, name),
+    repeatedMethod(6, 1, 'KnowledgeService.hiddenOnly'),
+    repeatedMethod(7, 6, 'KnowledgeService.visibleChild'),
+    {
+      ...repeatedMethod(8, 1, name),
+      service: 'middleware-service',
+      instance: 'middleware-local',
+    },
+  ]);
+  const view = buildTraceCallView(
+    roots,
+    new Set(['KnowledgeService.parent', 'KnowledgeService.hiddenOnly']),
+  );
+  const graph = buildUniqueTraceCallGraph(view);
+  expect(graph.callsByNode.get(span(2))?.map(({ id }) => id)).toEqual([2, 3, 5].map(span));
+  expect(graph.nodeByCall.get(span(8))).toBe(span(8));
+  expect(graph.edges.find(({ targetId }) => targetId === span(2))?.viaHidden).toBeUndefined();
+  expect(graph.edges.find(({ targetId }) => targetId === span(7))).toMatchObject({
+    parentId: span(1),
+    viaHidden: 1,
+  });
+  expect(graph.steps.find(({ node }) => node.id === span(5))?.node.viaHidden).toBe(1);
+  expect(graph.steps.map(({ number }) => number)).toEqual([1, 2, 3, 5, 7, 8]);
+});
+
+it('combines repeated RPC and service interface nodes while preserving each attempt and outcome', () => {
+  const rpc = { method: 'GET', route: '/file/detail', service: 'middleware-service' };
+  const http = { method: 'GET', path: '/api/file/detail' };
+  const roots = buildTraceCallTree([
+    row('rag-service', 'first-rpc', 1, 'RemoteClientBase', {
+      ...rpc,
+      spanId: span(1),
+      startedAtMs: 1795269822001,
+      status: 200,
+    }),
+    row('middleware-service', 'first-http', 2, 'ServiceRequestLog', {
+      ...http,
+      parentSpanId: span(1),
+      startedAtMs: 1795269822002,
+      status: 200,
+    }),
+    row('rag-service', 'second-rpc', 3, 'RemoteClientBase', {
+      ...rpc,
+      route: '/file/detail?id=2',
+      spanId: span(3),
+      startedAtMs: 1795269822003,
+      status: 500,
+    }),
+    {
+      ...row('middleware-service', 'second-http', 4, 'SystemRequestLog', {
+        ...http,
+        method: 'get',
+        path: '/api/file/detail?id=2',
+        parentSpanId: span(3),
+        startedAtMs: 1795269822004,
+        status: 500,
+      }),
+      instance: 'middleware-service-replica',
+    },
+  ]);
+  const graph = buildUniqueTraceCallGraph(buildTraceCallView(roots, new Set()));
+  expect(graph.nodes.map(({ node }) => node.id)).toEqual([span(1), span(2)]);
+  expect(graph.edges).toMatchObject([{ parentId: span(1), targetId: span(2), failed: true }]);
+  expect(graph.steps.map(({ number, visualId, edgeId }) => [number, visualId, edgeId])).toEqual([
+    [1, span(1), undefined],
+    [2, span(2), span(2)],
+    [3, span(1), undefined],
+    [4, span(2), span(2)],
+  ]);
+  for (const id of [span(1), span(2)]) {
+    expect(graph.callsByNode.get(id)?.map(({ row }) => row.parsed.fields?.status)).toEqual([
+      200, 500,
+    ]);
+  }
+});
+
+it('keeps different RPC callers and destinations, HTTP verbs, and service endpoints separate', () => {
+  const rpc = { method: 'GET', route: '/file/:id' };
+  const http = { method: 'GET', routePath: '/api/file/:id' };
+  const roots = buildTraceCallTree([
+    row('rag-service', 'named-rpc', 1, 'RemoteClientBase', {
+      ...rpc,
+      service: 'middleware-service',
+      spanId: span(1),
+    }),
+    row('system-service', 'another-caller', 2, 'RemoteClientBase', {
+      ...rpc,
+      service: 'middleware-service',
+      spanId: span(2),
+    }),
+    row('rag-service', 'another-destination', 3, 'RemoteClientBase', {
+      ...rpc,
+      service: 'files-service',
+      spanId: span(3),
+    }),
+    row('rag-service', 'another-rpc-verb', 4, 'RemoteClientBase', {
+      ...rpc,
+      method: 'POST',
+      service: 'middleware-service',
+      spanId: span(4),
+    }),
+    row('rag-service', 'first-address', 5, 'RemoteClientBase', {
+      ...rpc,
+      target: 'http://example.test:3300/api',
+      spanId: span(5),
+    }),
+    row('rag-service', 'same-address', 6, 'RemoteClientBase', {
+      ...rpc,
+      target: 'http://example.test:3300/api',
+      spanId: span(6),
+    }),
+    row('rag-service', 'another-address', 7, 'RemoteClientBase', {
+      ...rpc,
+      target: 'http://example.test:3400/api',
+      spanId: span(7),
+    }),
+    row('middleware-service', 'first-http', 8, 'ServiceRequestLog', {
+      ...http,
+      path: '/api/file/1',
+    }),
+    row('middleware-service', 'same-route-template', 9, 'ServiceRequestLog', {
+      ...http,
+      path: '/api/file/2',
+    }),
+    row('middleware-service', 'another-http-verb', 10, 'ServiceRequestLog', {
+      ...http,
+      method: 'POST',
+    }),
+    row('files-service', 'another-http-service', 11, 'ServiceRequestLog', http),
+    row('middleware-service', 'another-http-route', 12, 'ServiceRequestLog', {
+      ...http,
+      routePath: '/api/file/:id/history',
+    }),
+    row('gateway-service', 'gateway-first', 13, 'GatewayProxyService', http),
+    row('gateway-service', 'gateway-second', 14, 'GatewayProxyService', http),
+  ]);
+  const graph = buildUniqueTraceCallGraph(buildTraceCallView(roots, new Set()));
+  expect(graph.nodes).toHaveLength(12);
+  expect(graph.nodeByCall.get(span(6))).toBe(span(5));
+  expect(graph.nodeByCall.get(span(9))).toBe(span(8));
+  expect(graph.steps).toHaveLength(14);
+});
+
+it('remaps work done by another instance into the merged HTTP node’s service area', () => {
+  const endpoint = { method: 'GET', path: '/api/file/detail' };
+  const roots = buildTraceCallTree([
+    row('middleware-service', 'first-http', 1, 'ServiceRequestLog', endpoint),
+    row('middleware-service', 'second-http', 2, 'ServiceRequestLog', endpoint),
+    row('middleware-service', 'second-handler', 3, 'TraceMethod', {
+      kind: 'method',
+      name: 'FileService.lookup',
+      parentSpanId: span(2),
+    }),
+  ]);
+  const graph = buildUniqueTraceCallGraph(buildTraceCallView(roots, new Set()));
+  expect(graph.groups).toHaveLength(1);
+  expect(graph.nodes.find(({ node }) => node.id === span(3))?.groupId).toBe(span(1));
+  expect(graph.edges).toMatchObject([{ parentId: span(1), targetId: span(3), kind: 'inside' }]);
+  expect(graph.steps.map(({ number }) => number)).toEqual([1, 2, 3]);
+});
+
+it('fans out method and cross-service connectors with separate ports and detour tracks', () => {
+  const source = 'rag-service';
+  const roots = buildTraceCallTree([
+    row(source, 'entry', 1, 'ServiceRequestLog', {}),
+    row(source, 'method-a', 2, 'TraceMethod', {
+      kind: 'method',
+      name: 'KnowledgeService.stepA',
+      parentSpanId: span(1),
+    }),
+    row(source, 'method-b', 3, 'TraceMethod', {
+      kind: 'method',
+      name: 'KnowledgeService.stepB',
+      parentSpanId: span(1),
+    }),
+    ...[4, 5, 6, 7].map((id) =>
+      row('middleware-service', `child-${id}`, id, 'ServiceRequestLog', {
+        parentSpanId: span(1),
+      }),
+    ),
+  ]);
+  const graph = layoutTraceCallTree(roots);
+  const fanout = graph.edges.filter(({ parentId }) => parentId === span(1));
+  expect(new Set(fanout.map(({ from }) => from.x)).size).toBe(6);
+  const detours = fanout.filter(({ gutterX }) => gutterX !== undefined);
+  expect(detours).toHaveLength(4);
+  expect(new Set(detours.map(({ gutterX }) => gutterX)).size).toBe(4);
+  const departureHeights = detours.map(({ path }) => / V ([\d.]+) H /.exec(path)?.[1]);
+  expect(new Set(departureHeights).size).toBe(4);
+  expect(detours.every(({ path, to }) => path.endsWith(`${to.x} ${to.y}`))).toBe(true);
+});
+
+it('uses individual departure stems for parallel service branches after filtering', () => {
+  const source = 'rag-service';
+  const roots = buildTraceCallTree([
+    row(source, 'entry', 1, 'ServiceRequestLog', {}),
+    row(source, 'method', 2, 'TraceMethod', {
+      kind: 'method',
+      name: 'KnowledgeService.lookup',
+      parentSpanId: span(1),
+    }),
+    ...[3, 4, 5].map((id) =>
+      row('middleware-service', `child-${id}`, id, 'ServiceRequestLog', {
+        parentSpanId: span(2),
+      }),
+    ),
+  ]);
+  const filtered = buildTraceCallView(roots, new Set(['KnowledgeService.lookup']));
+  const layout = layoutTraceCallTree(filtered.roots, filtered);
+  const branches = layout.edges.filter(({ parentId }) => parentId === span(1));
+  expect(branches.map(({ id, viaHidden }) => ({ id, viaHidden }))).toEqual(
+    [3, 4, 5].map((id) => ({ id: span(id), viaHidden: 1 })),
+  );
+  expect(new Set(branches.map(({ from }) => from.x)).size).toBe(3);
+  expect(branches.every(({ gutterX }) => gutterX === undefined)).toBe(true);
+  expect(branches[0].from.x).toBeLessThan(branches[1].from.x);
+  expect(branches[1].from.x).toBeLessThan(branches[2].from.x);
 });
