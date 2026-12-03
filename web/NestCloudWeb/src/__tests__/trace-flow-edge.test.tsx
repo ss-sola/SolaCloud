@@ -1,6 +1,6 @@
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { TraceFlowEdge } from '../modules/system/components/TraceFlowEdge';
+import { TraceFlowEdge, TraceMethodEdge } from '../modules/system/components/TraceFlowEdge';
 import {
   buildTraceCallTree,
   layoutTraceCallTree,
@@ -48,6 +48,7 @@ function mountEdge(edge = cachedEdge) {
   function expectStaticGeometry() {
     expect(rail).toBeInTheDocument();
     expect(rail).toHaveAttribute('d', edge.path);
+    expect(container.querySelector('polygon')).not.toBeInTheDocument();
     for (const { x, y } of [edge.from, edge.to]) {
       expect(container.querySelector(`circle[cx="${x}"][cy="${y}"]`)).toBeInTheDocument();
     }
@@ -103,6 +104,94 @@ describe('trace flow edge', () => {
       expect(scene.particles()).toHaveLength(reduced ? 0 : 1);
       scene.expectStaticGeometry();
     }
+  });
+
+  it('keeps the same arrowless rails and endpoint dots for cross-service links', () => {
+    const scene = mountEdge({ ...cachedEdge, kind: 'between' });
+    scene.expectStaticGeometry();
+  });
+
+  it('animates a playback link only while its recorded call is running', () => {
+    const { container, rerender } = render(
+      <svg>
+        <TraceFlowEdge edge={cachedEdge} playbackState="pending" />
+      </svg>,
+    );
+    const link = container.querySelector('[data-playback-state]')!;
+    const pulse = () => link.querySelector('path[pathLength="100"]');
+    expect(link).toHaveAttribute('data-playback-state', 'pending');
+    expect(pulse()).not.toBeInTheDocument();
+    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
+
+    rerender(
+      <svg>
+        <TraceFlowEdge edge={cachedEdge} playbackState="running" />
+      </svg>,
+    );
+    expect(pulse()).toHaveAttribute('d', cachedEdge.path);
+    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
+    rerender(
+      <svg>
+        <TraceFlowEdge edge={cachedEdge} playbackState="running" playbackPaused />
+      </svg>,
+    );
+    expect(link).toHaveAttribute('data-playback-paused', 'true');
+
+    act(() => {
+      media.matches = true;
+      media.dispatchEvent(new Event('change'));
+    });
+    expect(pulse()).not.toBeInTheDocument();
+    act(() => {
+      media.matches = false;
+      media.dispatchEvent(new Event('change'));
+    });
+    rerender(
+      <svg>
+        <TraceFlowEdge edge={cachedEdge} playbackState="succeeded" />
+      </svg>,
+    );
+    expect(link).toHaveAttribute('data-playback-state', 'succeeded');
+    expect(pulse()).not.toBeInTheDocument();
+    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
+  });
+
+  it('reuses the arrowless flow effect for method links while keeping them interactive', () => {
+    const edge = { ...cachedEdge, kind: 'inside' as const };
+    const onPoint = vi.fn();
+    const onToggle = vi.fn();
+    const { container } = render(
+      <svg>
+        <TraceMethodEdge
+          edge={edge}
+          label="#1 → #2"
+          active={false}
+          pressed={false}
+          adjacent={false}
+          onPoint={onPoint}
+          onToggle={onToggle}
+        />
+      </svg>,
+    );
+    const link = screen.getByRole('button', { name: '方法连线 #1 → #2' });
+    const path = container.querySelector('path[id]')!;
+    expect(path).toHaveAttribute('d', edge.path);
+    const pulse = link.querySelector('animateMotion mpath')!;
+    expect(pulse.getAttribute('href') ?? pulse.getAttribute('xlink:href')).toBe('#' + path.id);
+    expect(link.querySelector('polygon')).not.toBeInTheDocument();
+    expect(link.querySelector(`circle[cx="${edge.to.x}"][cy="${edge.to.y}"]`)).toBeInTheDocument();
+    fireEvent.focus(link);
+    expect(onPoint).toHaveBeenLastCalledWith(edge.id);
+    fireEvent.keyDown(link, { key: 'Enter' });
+    expect(onToggle).toHaveBeenCalledWith(edge.id, edge.parentId);
+    fireEvent.blur(link);
+    expect(onPoint).toHaveBeenLastCalledWith();
+    act(() => {
+      media.matches = true;
+      media.dispatchEvent(new Event('change'));
+    });
+    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
+    expect(path).toBeInTheDocument();
   });
 
   it('removes offscreen motion and resumes when the edge returns', () => {

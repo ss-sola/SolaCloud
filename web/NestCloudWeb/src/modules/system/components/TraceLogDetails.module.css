@@ -1,0 +1,173 @@
+.content {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.payloadGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 16px;
+}
+
+.payloadGrid > :only-child {
+  grid-column: 1 / -1;
+}
+
+.panel {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--system-bg) 28%, var(--system-panel));
+}
+
+.panelHeading,
+.fieldHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+
+.panelHeading {
+  padding: 11px 14px;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.panelHeading h4,
+.fieldHeading h5 {
+  margin: 0;
+  font: inherit;
+}
+
+.captureState {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--system-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.captureState[data-state='truncated'] {
+  color: var(--bs-warning-text-emphasis, #805710);
+  background: var(--bs-warning-bg-subtle, #fff4df);
+}
+
+.httpFields {
+  display: grid;
+  gap: 12px;
+  padding: 0 12px 12px;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fieldHeading {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.code {
+  min-width: 0;
+  max-height: 18rem;
+  margin: 0;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  color: var(--system-text);
+  background: color-mix(in srgb, var(--system-bg) 70%, var(--system-panel));
+  font:
+    0.8125rem / 1.55 'JetBrains Mono',
+    Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.code code {
+  color: inherit;
+  font: inherit;
+  white-space: inherit;
+}
+
+.panel > .code {
+  margin: 0 12px 12px;
+}
+
+.empty,
+.feedback {
+  margin: 0;
+  color: var(--system-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.panel > .empty {
+  padding: 0 14px 14px;
+}
+
+.feedback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--system-bg) 36%, var(--system-panel));
+  overflow-wrap: anywhere;
+}
+
+.details > summary {
+  width: fit-content;
+  color: var(--system-muted);
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.details[open] .expand,
+.details:not([open]) .collapse {
+  display: none;
+}
+
+.details[open] > :not(summary) {
+  margin-top: 10px;
+}
+
+.raw {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--system-bg) 36%, var(--system-panel));
+}
+
+.raw > summary {
+  width: auto;
+}
+
+.raw > .code {
+  max-height: 22rem;
+}
+
+.httpHeaders {
+  padding-block: 0.375rem;
+}
+
+.httpHeaders > summary {
+  width: auto;
+}
+
+.httpHeaders .captureState {
+  margin-inline-start: 0.5rem;
+}
+
+@media (max-width: 640px) {
+  .payloadGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

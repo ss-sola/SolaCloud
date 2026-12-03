@@ -209,6 +209,7 @@ const appRoutes: AppRoute[] = [
       description: '按 traceId 查看网关和服务实例日志。',
       requiresAuth: true,
       permissions: ['system:trace-log:query'],
+      viewportWorkspace: true,
       routeRoot: 'system',
     },
   },

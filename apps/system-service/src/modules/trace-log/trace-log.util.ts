@@ -1,6 +1,10 @@
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
-import { TRACE_ENTRY_ID_MAX_LENGTH, TRACE_LOG_QUERY } from '../../constants/trace-log.constants';
+import {
+  TRACE_ENTRY_ID_MAX_LENGTH,
+  TRACE_LOG_QUERY,
+  TRACE_TIMESTAMP_PATTERN,
+} from '../../constants/trace-log.constants';
 import type {
   LokiStream,
   TraceLogEntry,
@@ -51,7 +55,8 @@ export class TraceLogUtil {
       ).toString('base64url');
       const level = entry.level ?? /^\[[^\r\n\]]+\]\s+([A-Z]+)\s/.exec(message)?.[1] ?? null;
       // The detail endpoint still verifies the digest against the original preview.
-      const detail = /,"httpDetails":\{/.exec(message);
+      const method = /^\[[^\]]+\] [A-Z]+ +\[traceId=[^\]]+\] \[TraceMethod\] /.test(message);
+      const detail = (method ? /,"methodDetails":\{/ : /,"httpDetails":\{/).exec(message);
       return {
         ...entry,
         message: detail ? message.slice(0, detail.index) + '}' : message,
@@ -77,7 +82,7 @@ export class TraceLogUtil {
       const [timestampNs, service, instance, digest]: unknown[] = fields;
       if (
         typeof timestampNs !== 'string' ||
-        !/^\d{19}$/.test(timestampNs) ||
+        !TRACE_TIMESTAMP_PATTERN.test(timestampNs) ||
         typeof service !== 'string' ||
         typeof instance !== 'string' ||
         typeof digest !== 'string' ||

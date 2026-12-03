@@ -1,5 +1,3 @@
-import type { MethodNode } from '../api/apiCallGraph';
-
 type Point = { x: number; y: number };
 type Box = { left: number; right: number; top: number; bottom: number };
 type Port = { tip: Point; outer: Point; dx: number; dy: number };
@@ -330,7 +328,7 @@ function rounded(points: Point[], nearby: Nearby) {
 }
 
 export function prepareCallConnectors(
-  positions: ReadonlyMap<string, { node: MethodNode; x: number; y: number }>,
+  positions: ReadonlyMap<string, { x: number; y: number; width?: number; height?: number }>,
   cardWidth: number,
   cardHeight: number,
 ) {
@@ -339,7 +337,12 @@ export function prepareCallConnectors(
   const byId = new Map(
     [...positions].map(([id, p]) => [
       id,
-      { left: p.x, top: p.y, right: p.x + cardWidth, bottom: p.y + cardHeight },
+      {
+        left: p.x,
+        top: p.y,
+        right: p.x + (p.width ?? cardWidth),
+        bottom: p.y + (p.height ?? cardHeight),
+      },
     ]),
   );
   const boxes = [...byId.values()];

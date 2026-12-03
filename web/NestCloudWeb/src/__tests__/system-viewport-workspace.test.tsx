@@ -34,9 +34,9 @@ function frame(viewportWorkspace: boolean) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('只给接口调用图启用工作区，按屏幕大小移动同一套导航', () => {
+it('为接口调用图和集中日志启用工作区，按屏幕大小移动同一套导航', () => {
   expect(getRouteByPath('/system/api-call-graph')?.meta.viewportWorkspace).toBe(true);
-  expect(getRouteByPath('/system/trace-log')!.meta.viewportWorkspace).toBeUndefined();
+  expect(getRouteByPath('/system/trace-log')?.meta.viewportWorkspace).toBe(true);
   let narrow = true;
   const change = new EventTarget();
   vi.stubGlobal('matchMedia', () => ({

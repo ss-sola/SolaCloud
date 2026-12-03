@@ -1,10 +1,23 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
-import type { layoutTraceCallTree } from '../utils/traceLogPresentation';
+import type { buildUniqueTraceCallGraph } from '../utils/traceLogPresentation';
 import styles from './TraceFlowEdge.module.css';
 
-type Edge = ReturnType<typeof layoutTraceCallTree>['edges'][number];
+type Edge = ReturnType<typeof buildUniqueTraceCallGraph>['edges'][number];
+type PlaybackState = 'pending' | 'running' | 'succeeded' | 'failed' | 'neutral';
+interface PlaybackProps {
+  playbackState?: PlaybackState;
+  playbackPaused?: boolean;
+}
+
 const TRAVEL_MS = [1700, 2200, 2800] as const;
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+
+interface MethodInteraction {
+  label: string;
+  pressed: boolean;
+  onPoint: (id?: string) => void;
+  onToggle: (id: string, parentId: string) => void;
+}
 
 // Only visible rails need moving SVG elements. Share the observer across the diagram.
 let visibility: IntersectionObserver | undefined;
@@ -38,12 +51,69 @@ function phaseOffset(id: string, duration: number) {
   return value % duration;
 }
 
+export const TraceMethodEdge = memo(function TraceMethodEdge({
+  edge,
+  label,
+  active,
+  pressed,
+  adjacent,
+  dimmed,
+  playbackState,
+  playbackPaused,
+  onPoint,
+  onToggle,
+}: MethodInteraction &
+  PlaybackProps & {
+    edge: Edge;
+    active: boolean;
+    adjacent: boolean;
+    dimmed?: boolean;
+  }) {
+  return (
+    <TraceEdge
+      edge={edge}
+      highlighted={active || adjacent}
+      dimmed={dimmed}
+      playbackState={playbackState}
+      playbackPaused={playbackPaused}
+      method={{ label, pressed, onPoint, onToggle }}
+    />
+  );
+});
+
 export const TraceFlowEdge = memo(function TraceFlowEdge({
   edge,
   selectedId,
-}: {
+  playbackState,
+  playbackPaused,
+}: PlaybackProps & {
   edge: Edge;
   selectedId?: string;
+}) {
+  const highlighted = selectedId === (edge.targetId ?? edge.id) || selectedId === edge.parentId;
+  return (
+    <TraceEdge
+      edge={edge}
+      highlighted={highlighted}
+      dimmed={playbackState === undefined && !!selectedId && !highlighted}
+      playbackState={playbackState}
+      playbackPaused={playbackPaused}
+    />
+  );
+});
+
+function TraceEdge({
+  edge,
+  highlighted,
+  dimmed,
+  playbackState,
+  playbackPaused,
+  method,
+}: PlaybackProps & {
+  edge: Edge;
+  highlighted: boolean;
+  dimmed?: boolean;
+  method?: MethodInteraction;
 }) {
   const group = useRef<SVGGElement>(null);
   const [moving, setMoving] = useState(false);
@@ -51,7 +121,14 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
   const clipId = pathId + '-gap';
   const trailId = pathId + '-trail';
   const glowId = pathId + '-glow';
-  const highlighted = selectedId === edge.id || selectedId === edge.parentId;
+  const crossesService = edge.kind === 'between';
+  const portRadius = crossesService || method ? 3 : 6;
+  const omitted = edge.viaHidden ? `省略 ${edge.viaHidden} 个中间步骤` : undefined;
+  const hint = method ? [method.label, omitted].filter(Boolean).join(' · ') : omitted;
+  const left = edge.bounds?.left ?? Math.min(edge.from.x, edge.to.x, edge.gutterX ?? edge.from.x);
+  const right = edge.bounds?.right ?? Math.max(edge.from.x, edge.to.x, edge.gutterX ?? edge.from.x);
+  const top = edge.bounds ? edge.bounds.top - 6 : edge.from.y;
+  const bottom = edge.bounds ? edge.bounds.bottom + 6 : edge.to.y;
   // Leave at least 90 drawing units per pulse so a short hop has a distinct leading light.
   const span = Math.hypot(edge.to.x - edge.from.x, edge.to.y - edge.from.y);
   const count = Math.max(1, Math.min(3, Math.floor(span / 90)));
@@ -60,17 +137,17 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
 
   useEffect(() => {
     if (!group.current) return;
-    const preference = window.matchMedia(REDUCED_MOTION);
+    const preference = window.matchMedia?.(REDUCED_MOTION);
     let inView = false;
-    const sync = () => setMoving(inView && !preference.matches);
+    const sync = () => setMoving(inView && !preference?.matches);
     const unobserve = observeEdge(group.current, (visible) => {
       inView = visible;
       sync();
     });
-    preference.addEventListener('change', sync);
+    preference?.addEventListener('change', sync);
     return () => {
       unobserve?.();
-      preference.removeEventListener('change', sync);
+      preference?.removeEventListener('change', sync);
     };
   }, []);
 
@@ -78,12 +155,36 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
     <g
       ref={group}
       className={styles.edge}
-      aria-hidden="true"
+      aria-hidden={method ? undefined : true}
+      role={method ? 'button' : undefined}
+      tabIndex={method ? 0 : undefined}
+      aria-label={method ? `方法连线 ${hint}` : undefined}
+      aria-pressed={method?.pressed}
+      data-method-edge={method ? edge.id : undefined}
+      data-crosses-service={crossesService}
+      data-via-hidden={Boolean(edge.viaHidden)}
       data-failed={edge.failed}
       data-priority={edge.highPriority}
       data-highlight={highlighted}
-      data-dimmed={Boolean(selectedId) && !highlighted}
+      data-dimmed={dimmed}
+      data-playback-state={playbackState}
+      data-playback-paused={playbackPaused}
+      onPointerEnter={method && (() => method.onPoint(edge.id))}
+      onPointerLeave={method && (() => method.onPoint())}
+      onFocus={method && (() => method.onPoint(edge.id))}
+      onBlur={method && (() => method.onPoint())}
+      onClick={method && (() => method.onToggle(edge.id, edge.parentId))}
+      onKeyDown={
+        method &&
+        ((event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          method.onToggle(edge.id, edge.parentId);
+        })
+      }
     >
+      {hint ? <title>{hint}</title> : null}
+      <path className={styles.hit} d={edge.path} />
       <path d={edge.path} className={styles.halo} />
       <path d={edge.path} className={styles.glow} />
       <path id={pathId} d={edge.path} className={styles.track} />
@@ -101,15 +202,19 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
         </radialGradient>
         <clipPath id={clipId}>
           <rect
-            x={Math.min(edge.from.x, edge.to.x) - 20}
-            y={edge.from.y}
-            width={Math.abs(edge.to.x - edge.from.x) + 40}
-            height={edge.to.y - edge.from.y}
+            x={left - 20}
+            y={top}
+            width={right - left + 40}
+            height={Math.max(0, bottom - top)}
           />
         </clipPath>
       </defs>
       <g clipPath={`url(#${clipId})`}>
+        {moving && playbackState === 'running' && (
+          <path className={styles.playbackPulse} d={edge.path} pathLength="100" />
+        )}
         {moving &&
+          playbackState === undefined &&
           Array.from({ length: count }, (_, index) => {
             const begin = `-${(phase + (index * duration) / count) % duration}ms`;
             return (
@@ -140,9 +245,8 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
             );
           })}
       </g>
-      <path className={styles.hit} d={edge.path} />
-      <circle className={styles.port} cx={edge.from.x} cy={edge.from.y} r="6" />
-      <circle className={styles.port} cx={edge.to.x} cy={edge.to.y} r="6" />
+      <circle className={styles.port} cx={edge.from.x} cy={edge.from.y} r={portRadius} />
+      <circle className={styles.port} cx={edge.to.x} cy={edge.to.y} r={portRadius} />
     </g>
   );
-});
+}
