@@ -192,6 +192,15 @@ describe('gateway HTTP transport', () => {
     expect(routes.find('POST', '/api/call-graph/events', '')).toBeUndefined();
   });
 
+  it('routes the exact error trace listing path through system-service', () => {
+    const routes = new GatewayRouteService();
+    expect(routes.find('GET', '/api/system/trace-logs/errors', '')).toEqual({
+      upstream: UPSTREAM.system,
+    });
+    expect(routes.find('POST', '/api/system/trace-logs/errors', '')).toBeUndefined();
+    expect(routes.find('GET', '/api/system/trace-logs/errors/other', '')).toBeUndefined();
+  });
+
   it('exposes only the common runtime dictionary namespace through the gateway', async () => {
     const upstream = vi.fn<RequestListener>((_request, response) => response.end());
     const origin = await gateway(upstream);

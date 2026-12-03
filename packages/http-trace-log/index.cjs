@@ -15,7 +15,7 @@ const secretValue =
 const dataType = /^(?:multipart\/|application\/octet-stream\b|text\/event-stream\b)/i;
 const jsonType = /^(?:application\/(?:[\w.-]+\+)?json)(?:;|$)/i;
 const streamRoute = /\/(?:file\/upload(?:\/[^/?]+)?|chat\/send)\/?$/i;
-const traceQueryRoute = /\/system\/trace-logs(?:\/detail)?\/?$/i;
+const traceQueryRoute = /\/system\/trace-logs(?:\/(?:detail|errors))?\/?$/i;
 const dictionaryItemRoute = /\/system\/dictionaries\/item\/?$/i;
 
 function isSecretKey(key) {

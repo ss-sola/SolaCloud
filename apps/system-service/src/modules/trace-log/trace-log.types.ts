@@ -1,3 +1,5 @@
+import type { TRACE_LOG_ERROR_KINDS } from '../../constants/trace-log.constants';
+
 export interface TraceLogEntry {
   timestampNs: string;
   service: string;
@@ -13,6 +15,33 @@ export interface TraceLogPreview extends TraceLogEntry {
 
 export interface TraceLogResult {
   list: TraceLogPreview[];
+  truncated: boolean;
+  nextStructureBeforeNs?: string;
+}
+
+export interface TraceLogErrorSummary {
+  traceId: string;
+  timestampNs: string;
+  service: string;
+  kind: (typeof TRACE_LOG_ERROR_KINDS)[number];
+  operation?: string;
+  status?: number;
+}
+
+export interface TraceLogTimeRange {
+  startAtMs?: number;
+  endAtMs?: number;
+}
+
+export interface TraceLogErrorFilters extends TraceLogTimeRange {
+  service?: string;
+  kind?: TraceLogErrorSummary['kind'];
+  status?: number;
+  rangeMinutes?: number;
+}
+
+export interface TraceLogErrorResult {
+  list: TraceLogErrorSummary[];
   truncated: boolean;
 }
 
