@@ -6,7 +6,6 @@ type Edge = ReturnType<typeof buildUniqueTraceCallGraph>['edges'][number];
 type PlaybackState = 'pending' | 'running' | 'succeeded' | 'failed' | 'neutral';
 interface PlaybackProps {
   playbackState?: PlaybackState;
-  playbackPaused?: boolean;
 }
 
 const TRAVEL_MS = [1700, 2200, 2800] as const;
@@ -59,7 +58,6 @@ export const TraceMethodEdge = memo(function TraceMethodEdge({
   adjacent,
   dimmed,
   playbackState,
-  playbackPaused,
   onPoint,
   onToggle,
 }: MethodInteraction &
@@ -75,7 +73,6 @@ export const TraceMethodEdge = memo(function TraceMethodEdge({
       highlighted={active || adjacent}
       dimmed={dimmed}
       playbackState={playbackState}
-      playbackPaused={playbackPaused}
       method={{ label, pressed, onPoint, onToggle }}
     />
   );
@@ -85,7 +82,6 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
   edge,
   selectedId,
   playbackState,
-  playbackPaused,
 }: PlaybackProps & {
   edge: Edge;
   selectedId?: string;
@@ -97,7 +93,6 @@ export const TraceFlowEdge = memo(function TraceFlowEdge({
       highlighted={highlighted}
       dimmed={playbackState === undefined && !!selectedId && !highlighted}
       playbackState={playbackState}
-      playbackPaused={playbackPaused}
     />
   );
 });
@@ -107,7 +102,6 @@ function TraceEdge({
   highlighted,
   dimmed,
   playbackState,
-  playbackPaused,
   method,
 }: PlaybackProps & {
   edge: Edge;
@@ -168,7 +162,6 @@ function TraceEdge({
       data-highlight={highlighted}
       data-dimmed={dimmed}
       data-playback-state={playbackState}
-      data-playback-paused={playbackPaused}
       onPointerEnter={method && (() => method.onPoint(edge.id))}
       onPointerLeave={method && (() => method.onPoint())}
       onFocus={method && (() => method.onPoint(edge.id))}
@@ -210,11 +203,8 @@ function TraceEdge({
         </clipPath>
       </defs>
       <g clipPath={`url(#${clipId})`}>
-        {moving && playbackState === 'running' && (
-          <path className={styles.playbackPulse} d={edge.path} pathLength="100" />
-        )}
         {moving &&
-          playbackState === undefined &&
+          (playbackState === undefined || playbackState === 'running') &&
           Array.from({ length: count }, (_, index) => {
             const begin = `-${(phase + (index * duration) / count) % duration}ms`;
             return (

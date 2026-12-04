@@ -19,6 +19,7 @@ const HTTP_LOGGERS = new Set([
   'GatewayProxyService',
   'SystemRequestLog',
   'ServiceRequestLog',
+  'HttpAccess',
   'GlobalExceptionFilter',
 ]);
 const METHOD_NAME = /^[\p{L}_$][\p{L}\p{N}_$.]*$/u;
@@ -65,7 +66,12 @@ export class TraceLogErrorUtil {
       timestampNs: entry.timestampNs,
       service: TRACE_LOG_SERVICE_PATTERN.test(entry.service) ? entry.service : '',
     };
-    if (logger === 'TraceMethod' || logger === 'RemoteClientBase' || HTTP_LOGGERS.has(logger)) {
+    if (
+      logger === 'TraceMethod' ||
+      logger === 'RemoteClientBase' ||
+      logger === 'BullMQTrace' ||
+      HTTP_LOGGERS.has(logger)
+    ) {
       const summary = this.structuredFailure(logger, entry.message.slice(header.length));
       if (summary) return { ...base, ...summary };
     }
@@ -90,6 +96,10 @@ export class TraceLogErrorUtil {
         unknown
       >;
       const status = this.errorStatus(fields.status);
+      if (logger === 'BullMQTrace') {
+        if (fields.kind === 'queue' && fields.outcome === 'failed') return { kind: 'log' };
+        return;
+      }
       if (logger === 'TraceMethod') {
         if (fields.kind !== 'method' || fields.outcome !== 'failed') return;
         const operation =

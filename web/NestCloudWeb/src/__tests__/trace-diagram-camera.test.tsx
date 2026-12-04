@@ -22,7 +22,7 @@ function Diagram() {
       >
         节点
       </button>
-      <button type="button" onClick={() => controls.centerOn(320, 210, 'smooth')}>
+      <button type="button" onClick={() => controls.centerOn(320, 210, { behavior: 'smooth' })}>
         定位
       </button>
     </div>

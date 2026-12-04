@@ -152,25 +152,3 @@
   stroke-width: 2.4;
   opacity: 1;
 }
-
-.playbackPulse {
-  fill: none;
-  stroke: #ffedbc;
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-dasharray: 9 91;
-  vector-effect: non-scaling-stroke;
-  filter: drop-shadow(0 0 3px #f3b852);
-  pointer-events: none;
-  animation: playbackFlow 1.4s linear infinite;
-}
-
-.edge[data-playback-paused='true'] .playbackPulse {
-  animation-play-state: paused;
-}
-
-@keyframes playbackFlow {
-  to {
-    stroke-dashoffset: -100;
-  }
-}

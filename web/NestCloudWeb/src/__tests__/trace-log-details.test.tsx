@@ -73,6 +73,68 @@ function mockTraceDiagramBrowserAPIs() {
   }
 }
 
+it('shows distinct enqueue and Worker nodes and retains individual retry details during playback', async () => {
+  mockTraceDiagramBrowserAPIs();
+  const span = (index: number) => index.toString(16).padStart(16, '0');
+  const job = { kind: 'queue', queue: 'attachments', name: 'indexAttachment', jobId: 'job-7' };
+  const entries = [
+    { ...job, phase: 'enqueue', outcome: 'succeeded' },
+    { ...job, phase: 'process', attempt: 1, parentSpanId: span(1), outcome: 'failed' },
+    { ...job, phase: 'process', attempt: 2, parentSpanId: span(1), outcome: 'succeeded' },
+  ].map((event, index) => ({
+    entryId: `job-entry-${index + 1}`,
+    service: index ? 'file-worker' : 'file-service',
+    instance: index ? 'file-worker-instance' : 'file-service-instance',
+    instanceAddress: null,
+    timestampNs: `${1795269822000 + index * 50}000000`,
+    level: 'INFO',
+    message: `[time] INFO [traceId=${'a'.repeat(32)} spanId=${span(index + 1)}] [BullMQTrace] ${JSON.stringify({ ...event, startedAtMs: 1795269822000 + index * 50, durationMs: 8 })}`,
+  }));
+  const fetchDetail = vi.spyOn(TraceLogApi, 'detail').mockImplementation(async (_trace, id) => ({
+    message: entries.find(({ entryId }) => entryId === id)!.message,
+  }));
+  onTestFinished(() => {
+    fetchDetail.mockRestore();
+  });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TraceLogResults traceId="trace" entries={entries} truncated={false} />
+    </QueryClientProvider>,
+  );
+  const enqueue = screen.getByRole('button', {
+    name: /入队 indexAttachment.*队列 attachments.*任务 job-7/,
+  });
+  const worker = screen.getByRole('button', {
+    name: /Worker · indexAttachment · attachments · ID job-7.*2 次执行.*1 次失败/,
+  });
+  expect(enqueue).toHaveAttribute('data-node-kind', 'enqueue');
+  expect(worker).toHaveAttribute('data-node-kind', 'worker');
+  await user.click(enqueue);
+  const enqueueDialog = screen.getByRole('dialog', { name: '入队详情 indexAttachment' });
+  expect(within(enqueueDialog).getByText('job-7')).toBeVisible();
+  expect(within(enqueueDialog).getByText('8 ms')).toBeVisible();
+  await user.click(within(enqueueDialog).getByRole('button', { name: '关闭' }));
+  const next = within(screen.getByRole('group', { name: '步骤播放' })).getByRole('button', {
+    name: '下一步',
+  });
+  await user.click(next);
+  await user.click(next);
+  await user.click(next);
+  expect(screen.getByText('#3 Worker indexAttachment · 第 2 次')).toBeVisible();
+  await user.click(worker);
+  const workerDialog = screen.getByRole('dialog', { name: /按次调用详情 Worker/ });
+  expect(
+    within(workerDialog).getByRole('heading', { name: '执行 #3 · 第 2 次尝试' }),
+  ).toBeVisible();
+  expect(within(workerDialog).getByRole('button', { name: '查看 #2 · 失败' })).toBeVisible();
+  expect(fetchDetail).toHaveBeenLastCalledWith(
+    'trace',
+    'job-entry-3',
+    { signal: expect.any(AbortSignal), range: undefined },
+  );
+});
+
 it('shows a method node from its summary and loads its input and output when selected', async () => {
   mockTraceDiagramBrowserAPIs();
   const prefix =

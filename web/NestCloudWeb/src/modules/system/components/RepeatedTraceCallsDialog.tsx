@@ -44,6 +44,7 @@ export function RepeatedTraceCallsDialog({
         const number = numbers.get(call.id);
         const durationMs = parsed.fields?.durationMs;
         const httpStatus = parsed.fields?.status;
+        const queueEvent = parsed.queueEvent;
         return {
           id: call.id,
           entryId: entry.entryId,
@@ -52,6 +53,7 @@ export function RepeatedTraceCallsDialog({
           httpStatus: typeof httpStatus === 'number' ? `HTTP ${httpStatus}` : undefined,
           duration: typeof durationMs === 'number' ? `${durationMs} ms` : '耗时未知',
           time: formatTraceLogTime(timestampNs),
+          queueEvent,
         };
       });
   }, [calls, numbers]);
@@ -130,7 +132,12 @@ export function RepeatedTraceCallsDialog({
           <section id={detail} className={styles.detail} aria-label="选中调用详情">
             {selected ? (
               <>
-                <h4>调用 {selected.order}</h4>
+                <h4>
+                  {selected.queueEvent ? '执行' : '调用'} {selected.order}
+                  {selected.queueEvent?.attempt
+                    ? ` · 第 ${selected.queueEvent.attempt} 次尝试`
+                    : ''}
+                </h4>
                 <TraceLogContent
                   key={selected.id}
                   traceId={traceId}

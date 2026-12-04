@@ -26,7 +26,7 @@ const GATEWAY_STAGE =
 const OUTCOME_STAGE =
   ' |~ `^\\[[^\\]]+\\] [A-Z]+ +\\[traceId=[^\\]]+\\] \\[(SystemRequestLog|ServiceRequestLog|GlobalExceptionFilter)\\] `';
 const STRUCTURE_STAGE =
-  ' |~ `^\\[[^\\]]+\\] [A-Z]+ +\\[traceId=[^\\]]+\\] \\[((TraceMethod|GatewayProxyService|SystemRequestLog|ServiceRequestLog)\\] |RemoteClientBase\\] .*"traceMethodRpc":true)`';
+  ' |~ `^\\[[^\\]]+\\] [A-Z]+ +\\[traceId=[^\\]]+\\] \\[((TraceMethod|BullMQTrace|GatewayProxyService|SystemRequestLog|ServiceRequestLog|HttpAccess)\\] |RemoteClientBase\\] .*("traceMethodRpc":true|"outcome":"(succeeded|failed)"))`';
 const STRUCTURE_PAGE_SIZE = TRACE_LOG_QUERY.limit - 2 * TRACE_LOG_QUERY.keyLimit;
 const NANOSECONDS_PER_MILLISECOND = 1_000_000n;
 const ERROR_TRACE_STAGE = ' | trace_id =~ "[a-fA-F0-9]{32}"';
@@ -37,7 +37,7 @@ const ERROR_HTTP_STATUS = statusMatcher('[45][0-9]{2}');
 const ERROR_OUTCOME = '"outcome"[[:space:]]*:[[:space:]]*"failed"';
 const ERROR_RPC_MESSAGE = '"message"[[:space:]]*:[[:space:]]*"远程调用失败"';
 const HTTP_LOGGERS =
-  '(GatewayProxyService|SystemRequestLog|ServiceRequestLog|GlobalExceptionFilter)';
+  '(GatewayProxyService|SystemRequestLog|ServiceRequestLog|HttpAccess|GlobalExceptionFilter)';
 const ERROR_KIND_LOGGERS = { http: HTTP_LOGGERS, rpc: 'RemoteClientBase', method: 'TraceMethod' };
 const ERROR_LOG_STAGE =
   ' |~ `^\\[[^\\]]+\\] (ERROR[[:space:]]+' +
@@ -48,7 +48,7 @@ const ERROR_LOG_STAGE =
   HTTP_LOGGERS +
   '\\] .*' +
   ERROR_HTTP_STATUS +
-  '|TraceMethod\\] .*' +
+  '|(TraceMethod|BullMQTrace)\\] .*' +
   ERROR_OUTCOME +
   '|RemoteClientBase\\] .*(' +
   ERROR_HTTP_STATUS +
@@ -135,7 +135,7 @@ export class TraceLogService {
     if (primary.length <= TRACE_LOG_QUERY.limit) return { list: primary, truncated: false };
 
     // Preserve bounded sets of structural records before ordinary log rows.
-    const [gateway, outcomes, methods] = await Promise.all([
+    const [gateway, outcomes, structural] = await Promise.all([
       this.readLoki(
         endpoint,
         {
@@ -169,7 +169,7 @@ export class TraceLogService {
     for (const entry of [
       ...TraceLogUtil.toPreviews(gateway),
       ...TraceLogUtil.toPreviews(outcomes),
-      ...methods.list,
+      ...structural.list,
       ...primary,
     ]) {
       if (selected.size === TRACE_LOG_QUERY.limit) break;
@@ -178,8 +178,8 @@ export class TraceLogService {
     return {
       list: [...selected.values()].sort(TraceLogUtil.compareEntries),
       truncated: true,
-      ...(methods.nextStructureBeforeNs && {
-        nextStructureBeforeNs: methods.nextStructureBeforeNs,
+      ...(structural.nextStructureBeforeNs && {
+        nextStructureBeforeNs: structural.nextStructureBeforeNs,
       }),
     };
   }

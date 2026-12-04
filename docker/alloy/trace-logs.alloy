@@ -1,0 +1,50 @@
+local.file_match "trace" {
+  path_targets = [
+    {
+      __path__ = "/trace-logs/gateway-service/**/*-trace.log",
+      job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
+      service = "gateway-service",
+      instance = coalesce(sys.env("TRACE_LOG_GATEWAY_INSTANCE"), "gateway-service"),
+    },
+    {
+      __path__ = "/trace-logs/system-service/**/*-trace.log",
+      job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
+      service = "system-service",
+      instance = coalesce(sys.env("TRACE_LOG_SYSTEM_INSTANCE"), "system-service"),
+    },
+    {
+      __path__ = "/trace-logs/middleware-service/**/*-trace.log",
+      job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
+      service = "middleware-service",
+      instance = coalesce(sys.env("TRACE_LOG_MIDDLEWARE_INSTANCE"), "middleware-service"),
+    },
+    {
+      __path__ = "/trace-logs/rag-service/**/*-trace.log",
+      job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
+      service = "rag-service",
+      instance = coalesce(sys.env("TRACE_LOG_RAG_INSTANCE"), "rag-service"),
+    },
+  ]
+  sync_period = "5s"
+}
+
+loki.source.file "trace" {
+  targets = local.file_match.trace.targets
+  forward_to = [loki.process.trace.receiver]
+}
+
+loki.process "trace" {
+  stage.regex {
+    expression = "^\\[[^\\]]+\\] INFO +\\[traceId=(?P<trace_id>[0-9a-f]{32}) spanId=[0-9a-f]{16}\\]"
+  }
+  stage.structured_metadata {
+    values = { trace_id = "trace_id" }
+  }
+  forward_to = [loki.write.trace.receiver]
+}
+
+loki.write "trace" {
+  endpoint {
+    url = coalesce(sys.env("TRACE_LOG_LOKI_PUSH_URL"), "http://loki:3100/loki/api/v1/push")
+  }
+}
