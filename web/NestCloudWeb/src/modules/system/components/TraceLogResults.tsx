@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import type { TraceDateRange, TraceLogEntry } from '../api/traceLogApi';
 import {
   MAX_TRACE_ZOOM,
@@ -13,6 +23,7 @@ import {
   formatTraceRequest,
   listUncollectedTargets,
   methodOutcomeLabels,
+  queuePhaseLabels,
   summarizeTraceLog,
   traceCallStatus,
   traceNodeKind,
@@ -51,8 +62,14 @@ interface RepeatedCallSummary {
 }
 
 function traceNodeTitle({ row: { entry, parsed } }: TraceCallNode) {
-  const { methodName, fields, context } = parsed;
+  const { methodName, fields, context, queueEvent } = parsed;
   if (methodName) return methodName;
+  if (queueEvent) {
+    const { name, phase, queue, jobId } = queueEvent;
+    return [queuePhaseLabels[phase], name, queue, jobId && `ID ${jobId}`]
+      .filter(Boolean)
+      .join(' · ');
+  }
   const service =
     context === 'RemoteClientBase' ? (fields?.service ?? entry.service) : entry.service;
   return [service, formatTraceRequest(fields)].filter(Boolean).join(' · ') || '调用记录';
@@ -162,38 +179,52 @@ function CallDiagram({
 }) {
   const pattern = useId();
   const filterButton = useRef<HTMLButtonElement>(null);
+  const flowchart = useRef<SVGSVGElement>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [excludedMethods, setExcludedMethods] = useState<ReadonlySet<string>>(() => new Set());
   const [openCalls, setOpenCalls] = useState<{ visualId: string; initialCallId?: string }>();
   const view = useMemo(() => buildTraceCallView(roots, excludedMethods), [roots, excludedMethods]);
   const graph = useMemo(() => buildUniqueTraceCallGraph(view), [view]);
   const calls = openCalls ? graph.callsByNode.get(openCalls.visualId) : undefined;
-  const playback = useTraceStepPlayback(graph.steps);
-  const { activeStep } = playback;
   const first = graph.nodes[0];
   const controls = useTraceDiagramCamera(
     graph,
     first && { x: first.x + first.width / 2, y: first.y + first.height / 2 },
   );
+  const playback = useTraceStepPlayback(graph.steps, (step) => centerOnNode(step.visualId, true));
+  const { activeStep } = playback;
+  const playbackPaused = Boolean(activeStep && !playback.playing);
   const { x, y, zoom } = controls.camera;
+
+  useLayoutEffect(() => {
+    const diagram = flowchart.current;
+    if (playbackPaused) diagram?.pauseAnimations?.();
+    else diagram?.unpauseAnimations?.();
+  }, [playbackPaused]);
 
   function closeFilter() {
     setFilterOpen(false);
     filterButton.current?.focus({ preventScroll: true });
   }
 
-  function centerOnMethod(id: string) {
+  function centerOnNode(id: string, preserveZoom = false) {
     const position = graph.nodes.find(({ node }) => node.id === id);
-    if (!position) return;
-    controls.centerOn(position.x + position.width / 2, position.y + position.height / 2, 'smooth');
-    onHighlight(id);
-    controls.viewport.current?.focus({ preventScroll: true });
+    if (!position) return false;
+    controls.centerOn(position.x + position.width / 2, position.y + position.height / 2, {
+      behavior: 'smooth',
+      preserveZoom,
+    });
+    return true;
   }
 
   function locateMethod(id: string) {
     playback.reset();
     setFilterOpen(false);
-    centerOnMethod(graph.nodeByCall.get(id) ?? id);
+    const visualId = graph.nodeByCall.get(id) ?? id;
+    if (centerOnNode(visualId)) {
+      onHighlight(visualId);
+      controls.viewport.current?.focus({ preventScroll: true });
+    }
   }
 
   const selectDisplayed = useCallback(
@@ -307,6 +338,7 @@ function CallDiagram({
           }}
         >
           <svg
+            ref={flowchart}
             className={styles.flowchart}
             aria-label="服务与方法调用关系"
             width="100%"
@@ -334,7 +366,7 @@ function CallDiagram({
                 activeStep={activeStep}
                 nodeStates={playback.nodeStates}
                 edgeStates={playback.edgeStates}
-                playing={playback.playing}
+                playbackPaused={playbackPaused}
               />
             </g>
           </svg>
@@ -379,7 +411,7 @@ const FlowContent = memo(function FlowContent({
   activeStep,
   nodeStates,
   edgeStates,
-  playing,
+  playbackPaused,
 }: {
   graph: TraceGraph;
   selectedId?: string;
@@ -387,12 +419,11 @@ const FlowContent = memo(function FlowContent({
   activeStep?: TracePlaybackStep;
   nodeStates: ReadonlyMap<string, TracePlaybackStatus>;
   edgeStates: ReadonlyMap<string, TracePlaybackStatus>;
-  playing: boolean;
+  playbackPaused: boolean;
 }) {
   const [chosen, setChosen] = useState<{ id: string; parentId: string }>();
   const [pointedAt, setPointedAt] = useState<string>();
   const localEdges = useMemo(() => graph.edges.filter(({ kind }) => kind === 'inside'), [graph]);
-  const playbackPaused = Boolean(activeStep && !playing);
   const activeEdge = activeStep
     ? undefined
     : (localEdges.find(({ id }) => id === pointedAt) ??
@@ -441,7 +472,6 @@ const FlowContent = memo(function FlowContent({
           label={`#${graph.numbers.get(edge.parentId)} → #${graph.numbers.get(edge.targetId ?? edge.id)}`}
           active={(activeStep?.edgeId ?? activeEdge?.id) === edge.id}
           playbackState={activeStep ? (edgeStates.get(edge.id) ?? 'pending') : undefined}
-          playbackPaused={playbackPaused}
           pressed={chosen?.id === edge.id && chosen.parentId === edge.parentId}
           adjacent={
             !activeEdge &&
@@ -479,7 +509,6 @@ const FlowContent = memo(function FlowContent({
               edge={edge}
               selectedId={selectedId}
               playbackState={activeStep ? (edgeStates.get(edge.id) ?? 'pending') : undefined}
-              playbackPaused={playbackPaused}
             />
           ),
       )}
@@ -516,25 +545,31 @@ function CallDetailDialog({
   const title = useId();
   const context = useId();
   const { entry, parsed, timestampNs } = node.row;
-  const { fields, methodName } = parsed;
+  const { fields, methodName, queueEvent } = parsed;
   const kindLabel = {
     method: '方法详情',
     rpc: 'RPC 调用详情',
+    enqueue: '入队详情',
+    worker: 'Worker 执行详情',
     gateway: '网关调用详情',
     service: '服务调用详情',
   }[traceNodeKind(node)];
-  const headline = methodName ?? formatTraceRequest(fields) ?? parsed.context ?? '调用记录';
+  const headline =
+    methodName ?? queueEvent?.name ?? formatTraceRequest(fields) ?? parsed.context ?? '调用记录';
   const outcome = traceCallStatus(parsed, entry.level);
   const status =
     typeof fields?.status === 'number'
       ? `HTTP ${fields.status}`
-      : methodName || fields?.outcome
+      : methodName || queueEvent || fields?.outcome
         ? methodOutcomeLabels[outcome]
         : entry.level;
   const relatedLogs = node.logs.filter((log) => log !== entry);
   const facts = [
     { label: '服务', value: entry.service },
     { label: '实例', value: entry.instanceAddress ?? entry.instance },
+    { label: '队列', value: queueEvent?.queue },
+    { label: '任务 ID', value: queueEvent?.jobId },
+    { label: '尝试次数', value: queueEvent?.attempt },
     {
       label: '耗时',
       value: typeof fields?.durationMs === 'number' ? `${fields.durationMs} ms` : '',
@@ -665,7 +700,7 @@ const FlowNode = memo(function FlowNode({
 }) {
   const { entry, parsed, timestampNs } = node.row;
   const summary = summarizeTraceLog(entry.message);
-  const { fields, methodName } = parsed;
+  const { fields, methodName, queueEvent } = parsed;
   const formattedRequest = formatTraceRequest(fields);
   const request = methodName ?? formattedRequest ?? summary;
   const status = repeatedGroup ? repeatedGroup.httpStatus : fields?.status;
@@ -684,12 +719,12 @@ const FlowNode = memo(function FlowNode({
       ? 'neutral'
       : (playbackState ?? recordedStatus);
   const playbackLabel = playbackState ? playbackStatusLabels[playbackState] : undefined;
-  const repeatLabel = repeatedGroup && `${repeatedGroup.count} 次调用`;
+  const repeatLabel = repeatedGroup && `${repeatedGroup.count} 次${queueEvent ? '执行' : '调用'}`;
   const failedLabel =
     repeatedGroup && repeatedGroup.failed > 0 ? `${repeatedGroup.failed} 次失败` : '';
   const badge =
     playbackLabel ??
-    (methodName
+    (methodName || queueEvent
       ? methodOutcomeLabels[executionStatus]
       : failedLabel ||
         (typeof status === 'number'
@@ -698,7 +733,14 @@ const FlowNode = memo(function FlowNode({
             ? '按次查看'
             : shortenLabel(level, 7)));
   const kind = traceNodeKind(node);
-  const kindLabel = { method: '方法', rpc: 'RPC', gateway: '网关', service: '服务' }[kind];
+  const kindLabel = {
+    method: '方法',
+    rpc: 'RPC',
+    enqueue: '入队',
+    worker: 'Worker',
+    gateway: '网关',
+    service: '服务',
+  }[kind];
   const numberLabel = `#${number}`;
   const sequence = repeatedGroup ? `${numberLabel} 起` : numberLabel;
   const sequenceWidth = 8 + sequence.length * 7;
@@ -708,11 +750,17 @@ const FlowNode = memo(function FlowNode({
         .filter(Boolean)
         .join(' · ');
   const compact = Boolean(groupId);
-  const action = kind === 'method' || kind === 'rpc';
+  const action = kind === 'method' || kind === 'rpc' || !!queueEvent;
   const cornerRadius = compact ? (kind === 'rpc' ? 18 : action ? 8 : 9) : 4;
   const nameBoundary = methodName?.lastIndexOf('.') ?? -1;
-  const actionName = methodName?.slice(nameBoundary + 1) ?? fields?.service ?? request;
-  const actionContext = kind === 'rpc' ? request : methodName?.slice(0, Math.max(0, nameBoundary));
+  const actionName =
+    queueEvent?.name ?? methodName?.slice(nameBoundary + 1) ?? fields?.service ?? request;
+  const actionIcon = queueEvent ? queuePhaseLabels[queueEvent.phase] : kind === 'rpc' ? 'RPC' : 'ƒ';
+  const actionContext =
+    queueEvent?.queue ??
+    (kind === 'rpc' ? request : methodName?.slice(0, Math.max(0, nameBoundary)));
+  const queueJob = queueEvent?.jobId && `ID ${queueEvent.jobId}`;
+  const queueAttempt = queueEvent?.attempt && `第 ${queueEvent.attempt} 次`;
   const httpVerb = formattedRequest ? fields?.method : undefined;
   const httpRoute = httpVerb ? request.slice(httpVerb.length + 1) : request;
 
@@ -757,7 +805,7 @@ const FlowNode = memo(function FlowNode({
           <foreignObject x="12" y="8" width={width - 24} height={height - 16} aria-hidden="true">
             <div className={nodeStyles.actionContent}>
               <div className={nodeStyles.actionHeader}>
-                <span className={nodeStyles.actionIcon}>{kind === 'rpc' ? 'RPC' : 'ƒ'}</span>
+                <span className={nodeStyles.actionIcon}>{actionIcon}</span>
                 <span className={nodeStyles.ellipsized}>{actionContext}</span>
                 <span className={nodeStyles.sequence}>{sequence}</span>
               </div>
@@ -769,6 +817,11 @@ const FlowNode = memo(function FlowNode({
                       ? failedLabel || '按次查看'
                       : methodOutcomeLabels[executionStatus])}
                 </span>
+                {queueEvent && (queueJob || queueAttempt) && (
+                  <span className={`${nodeStyles.queueMeta} ${nodeStyles.ellipsized}`}>
+                    {[queueJob, !repeatedGroup && queueAttempt].filter(Boolean).join(' · ')}
+                  </span>
+                )}
                 {repeatedGroup ? (
                   <span className={nodeStyles.repeatCount}>{repeatLabel}</span>
                 ) : (
@@ -861,16 +914,65 @@ const FlowNode = memo(function FlowNode({
         </>
       )}
       {playbackState === 'running' ? (
-        <rect
-          aria-hidden="true"
-          data-running-outline=""
-          className={nodeStyles.runningOutline}
-          width={width}
-          height={height}
-          rx={cornerRadius}
-          pathLength="100"
-        />
+        <RunningNodeMeteors width={width} height={height} radius={cornerRadius} />
       ) : null}
     </g>
   );
 });
+
+const METEOR_TRAIL = [
+  { offset: 40, color: 'rgb(255 122 182 / 12%)', width: 1 },
+  { offset: 33, color: 'rgb(255 122 182 / 32%)', width: 1.6 },
+  { offset: 26, color: 'rgb(223 128 221 / 58%)', width: 2.2 },
+  { offset: 19, color: 'rgb(169 139 255 / 75%)', width: 2.8 },
+  { offset: 12, color: 'rgb(117 184 246 / 90%)', width: 3.4 },
+  { offset: 5, color: '#4fd1e8', width: 4 },
+] as const;
+
+function RunningNodeMeteors({
+  width,
+  height,
+  radius,
+}: {
+  width: number;
+  height: number;
+  radius: number;
+}) {
+  const corner = radius - radius / Math.SQRT2;
+  const right = width - corner;
+  const bottom = height - corner;
+  const arc = `A ${radius} ${radius} 0 0 1`;
+  // 每段在相邻两角的圆弧中点交接，与节点矩形共用半径。
+  const tracks = [
+    `M ${corner} ${corner} ${arc} ${radius} 0 H ${width - radius} ${arc} ${right} ${corner}`,
+    `M ${right} ${corner} ${arc} ${width} ${radius} V ${height - radius} ${arc} ${right} ${bottom}`,
+    `M ${right} ${bottom} ${arc} ${width - radius} ${height} H ${radius} ${arc} ${corner} ${bottom}`,
+    `M ${corner} ${bottom} ${arc} 0 ${height - radius} V ${radius} ${arc} ${corner} ${corner}`,
+  ];
+
+  return (
+    <g aria-hidden="true" data-running-outline="" className={nodeStyles.runningMeteors}>
+      {tracks.map((path) => (
+        <g key={path} className={nodeStyles.meteorTrack}>
+          {METEOR_TRAIL.map(({ offset, color, width: strokeWidth }) => (
+            <path
+              key={offset}
+              d={path}
+              pathLength="100"
+              className={nodeStyles.meteorTail}
+              stroke={color}
+              strokeWidth={strokeWidth}
+              style={{ '--meteor-offset': `${offset}px` } as CSSProperties}
+            />
+          ))}
+          <path
+            d={path}
+            pathLength="100"
+            className={nodeStyles.meteorStar}
+            data-running-meteor=""
+          />
+        </g>
+      ))}
+    </g>
+  );
+}

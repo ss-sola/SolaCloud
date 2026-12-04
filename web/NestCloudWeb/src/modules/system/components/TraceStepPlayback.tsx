@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatDuration } from '../utils/apiCallTrace';
 import {
   formatTraceRequest,
+  queuePhaseLabels,
   traceCallStatus,
   type TraceCallNode,
 } from '../utils/traceLogPresentation';
@@ -113,7 +114,10 @@ function clockElapsed(run: PlaybackRun, totalMs: number) {
   return Math.min(totalMs, run.offsetMs + Math.max(0, performance.now() - run.startedAt));
 }
 
-export function useTraceStepPlayback(steps: readonly TracePlaybackStep[]) {
+export function useTraceStepPlayback(
+  steps: readonly TracePlaybackStep[],
+  onManualStep?: (step: TracePlaybackStep) => void,
+) {
   const [savedPosition, setPosition] = useState(() => initialPosition(steps));
   const freshTrack = savedPosition.steps !== steps;
   const position = freshTrack ? initialPosition(steps) : savedPosition;
@@ -162,12 +166,14 @@ export function useTraceStepPlayback(steps: readonly TracePlaybackStep[]) {
   }, [run, timeline]);
 
   function select(index: number) {
+    const { start, step } = timeline.inOrder[index];
     setPosition({
       steps,
-      elapsedMs: timeline.inOrder[index].start,
+      elapsedMs: start,
       engaged: true,
       manualIndex: index,
     });
+    onManualStep?.(step);
   }
 
   return {
@@ -230,8 +236,15 @@ export function TraceStepPlayback({
   if (!stepCount) return null;
 
   const row = activeStep?.node.row;
-  const callName =
-    row && (row.parsed.methodName ?? formatTraceRequest(row.parsed.fields) ?? row.entry.service);
+  const queueEvent = row?.parsed.queueEvent;
+  const callName = queueEvent
+    ? [
+        queuePhaseLabels[queueEvent.phase] + ' ' + queueEvent.name,
+        queueEvent.attempt && `第 ${queueEvent.attempt} 次`,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : row && (row.parsed.methodName ?? formatTraceRequest(row.parsed.fields) ?? row.entry.service);
   const activeLabel = activeStep ? `#${activeStep.number}${callName ? ` ${callName}` : ''}` : '';
 
   return (

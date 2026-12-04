@@ -139,12 +139,22 @@ export function useTraceDiagramCamera(
     update({ ...before, x: before.x + x, y: before.y + y });
   }
 
-  function centerOn(x: number, y: number, behavior: 'instant' | 'smooth' = 'instant') {
+  function centerOn(
+    x: number,
+    y: number,
+    {
+      behavior = 'instant',
+      preserveZoom = false,
+    }: {
+      behavior?: 'instant' | 'smooth';
+      preserveZoom?: boolean;
+    } = {},
+  ) {
     const area = viewport.current;
     if (!area) return;
     framing.current = 'manual';
     const from = current.current;
-    const zoom = from.zoom < 0.85 ? 1 : from.zoom;
+    const zoom = !preserveZoom && from.zoom < 0.85 ? 1 : from.zoom;
     const target = {
       x: area.clientWidth / 2 - x * zoom,
       y: area.clientHeight / 2 - y * zoom,

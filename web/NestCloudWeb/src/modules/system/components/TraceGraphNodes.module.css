@@ -63,6 +63,20 @@
   stroke-dasharray: 5 3;
 }
 
+.node[data-node-kind='enqueue'] {
+  --queue-accent: #7ac5d1;
+}
+
+.node[data-node-kind='worker'] {
+  --queue-accent: #b9a0f1;
+}
+
+.node[data-node-kind='enqueue'] .actionBox,
+.node[data-node-kind='worker'] .actionBox {
+  fill: color-mix(in srgb, var(--wf-surface) 92%, var(--queue-accent));
+  stroke: color-mix(in srgb, var(--wf-border), var(--queue-accent) 52%);
+}
+
 .node:hover .actionBox,
 .node:hover .serviceBox,
 .node[data-selected='true'] .actionBox,
@@ -124,6 +138,16 @@
   font-size: 10px;
 }
 
+.node[data-node-kind='enqueue'] .actionIcon,
+.node[data-node-kind='worker'] .actionIcon {
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--queue-accent);
+  background: color-mix(in srgb, transparent, var(--queue-accent) 14%);
+  font-size: 10px;
+  line-height: 11px;
+}
+
 .actionTitle {
   display: -webkit-box;
   align-self: center;
@@ -144,6 +168,11 @@
   color: var(--status-text);
   font-size: 10px;
   font-weight: 600;
+}
+
+.queueMeta {
+  color: var(--wf-secondary);
+  font: 10px var(--wf-mono);
 }
 
 .duration {
@@ -224,33 +253,51 @@
   color: var(--playback-color);
 }
 
-.runningOutline {
+.runningMeteors {
   fill: none;
-  stroke: #fff2cf;
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-dasharray: 16 84;
-  vector-effect: non-scaling-stroke;
-  filter: drop-shadow(0 0 4px var(--playback-color));
-  animation: runningOutlineFlow 820ms linear infinite;
   pointer-events: none;
 }
 
-.node[data-playback-paused='true'] > .runningOutline {
+.meteorTrack {
+  filter: drop-shadow(0 0 3px rgb(79 209 232 / 90%));
+}
+
+.meteorTail,
+.meteorStar {
+  stroke-linecap: round;
+  animation: nodeMeteor 1.8s linear infinite;
+}
+
+.meteorTail {
+  stroke-dasharray: 7.5 292.5;
+}
+
+.meteorStar {
+  --meteor-offset: 0px;
+
+  stroke: #ffffff;
+  stroke-width: 5;
+  stroke-dasharray: 0.35 299.65;
+  filter: drop-shadow(0 0 5px rgb(255 255 255 / 85%));
+}
+
+.node[data-playback-paused='true'] :is(.meteorTail, .meteorStar) {
   animation-play-state: paused;
 }
 
-@keyframes runningOutlineFlow {
-  from {
-    stroke-dashoffset: 0;
+@keyframes nodeMeteor {
+  0% {
+    stroke-dashoffset: calc(var(--meteor-offset) + 8px);
   }
-  to {
-    stroke-dashoffset: -100;
+
+  80%,
+  100% {
+    stroke-dashoffset: calc(var(--meteor-offset) - 146px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .runningOutline {
+  .runningMeteors {
     display: none;
   }
 }

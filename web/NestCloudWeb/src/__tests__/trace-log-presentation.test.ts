@@ -13,6 +13,7 @@ import {
   summarizeTraceLog,
   TRACE_NODE_SIZE,
   traceCallStatus,
+  traceNodeKind,
 } from '../modules/system/utils/traceLogPresentation';
 
 const log = (fields: object, logger: string) =>
@@ -43,6 +44,163 @@ function row(
     ),
   };
 }
+
+it('connects BullMQ enqueue, Worker attempts, method and downstream RPC by their recorded spans', () => {
+  const start = 1795269822000;
+  const job = { kind: 'queue', name: 'indexAttachment', queue: 'attachments', jobId: 'job-7' };
+  const enqueue = row('api', 'enqueue', 2, 'BullMQTrace', {
+    ...job,
+    phase: 'enqueue',
+    parentSpanId: span(1),
+    startedAtMs: start + 1,
+    durationMs: 3,
+    outcome: 'succeeded',
+  });
+  const first = row('worker-service', 'worker-1', 3, 'BullMQTrace', {
+    ...job,
+    phase: 'process',
+    attempt: 1,
+    parentSpanId: span(2),
+    startedAtMs: start + 70,
+    durationMs: 20,
+    outcome: 'failed',
+  });
+  const second = row('worker-service', 'worker-2', 4, 'BullMQTrace', {
+    ...job,
+    phase: 'process',
+    attempt: 2,
+    parentSpanId: span(2),
+    startedAtMs: start + 100,
+    durationMs: 32,
+    outcome: 'succeeded',
+  });
+  const entries = [
+    row('api', 'request', 1, 'ServiceRequestLog', {
+      method: 'POST',
+      path: '/start',
+      startedAtMs: start,
+    }),
+    enqueue,
+    // The completion log is ranked ahead of ordinary logs from the same Worker span.
+    row('worker-service', 'worker-log', 3, 'WorkerService', { message: 'start' }),
+    first,
+    second,
+    row('worker-service', 'method', 5, 'TraceMethod', {
+      kind: 'method',
+      name: 'FileIndex.run',
+      parentSpanId: span(4),
+      startedAtMs: start + 101,
+    }),
+    row('worker-service', 'rpc', 6, 'RemoteClientBase', {
+      spanId: span(6),
+      parentSpanId: span(5),
+      traceMethodRpc: true,
+      service: 'file-api',
+      method: 'GET',
+      path: '/file',
+      startedAtMs: start + 102,
+    }),
+    row('file-api', 'file-http', 7, 'ServiceRequestLog', {
+      parentSpanId: span(6),
+      method: 'GET',
+      path: '/file',
+      startedAtMs: start + 103,
+    }),
+  ];
+  const roots = buildTraceCallTree(entries);
+  expect(roots[0].children[0].children.map(({ id }) => id)).toEqual([span(3), span(4)]);
+  expect(roots[0].children[0].children[0].row.entry).toBe(first);
+  const graph = buildUniqueTraceCallGraph(buildTraceCallView(roots, new Set()));
+  expect(graph.nodes.map(({ node }) => traceNodeKind(node))).toEqual([
+    'service',
+    'enqueue',
+    'worker',
+    'method',
+    'rpc',
+    'service',
+  ]);
+  expect(graph.callsByNode.get(span(3))?.map(({ row }) => row.parsed.queueEvent?.attempt)).toEqual([
+    1, 2,
+  ]);
+  expect(
+    graph.steps
+      .filter(({ visualId }) => visualId === span(3))
+      .map(({ node }) => traceCallStatus(node.row.parsed, 'INFO')),
+  ).toEqual(['failed', 'succeeded']);
+  expect(graph.edges.map(({ parentId, targetId }) => [parentId, targetId])).toEqual(
+    expect.arrayContaining([
+      [span(1), span(2)],
+      [span(2), span(3)],
+      [span(3), span(5)],
+      [span(5), span(6)],
+      [span(6), span(7)],
+    ]),
+  );
+  expect(graph.edges.find(({ targetId }) => targetId === span(3))).toMatchObject({
+    kind: 'between',
+    failed: true,
+  });
+  expect(graph.groups.map(({ label }) => label)).toContain('worker-service · Worker');
+  expect(
+    graph.steps
+      .filter(({ node }) => node.row.parsed.queueEvent)
+      .map(({ node }) => node.row.hasStartTime),
+  ).toEqual([true, true, true]);
+});
+
+it('keeps independent jobs and unverified worker attempts separate', () => {
+  const job = { kind: 'queue', name: 'indexAttachment', queue: 'attachments', jobId: 'job-7' };
+  const entries = [
+    row('api', 'enqueue-a', 1, 'BullMQTrace', { ...job, phase: 'enqueue' }),
+    row('api', 'enqueue-b', 2, 'BullMQTrace', { ...job, phase: 'enqueue' }),
+    row('api', 'enqueue-failed', 3, 'BullMQTrace', {
+      ...job,
+      phase: 'enqueue',
+      jobId: '',
+      outcome: 'failed',
+    }),
+    row('worker-service', 'worker-a', 4, 'BullMQTrace', {
+      ...job,
+      phase: 'process',
+      parentSpanId: span(1),
+      attempt: 1,
+    }),
+    row('worker-service', 'worker-b', 5, 'BullMQTrace', {
+      ...job,
+      phase: 'process',
+      parentSpanId: span(2),
+      attempt: 1,
+    }),
+    row('worker-service', 'worker-unknown', 6, 'BullMQTrace', {
+      ...job,
+      phase: 'process',
+      parentSpanId: span(99),
+      attempt: 1,
+    }),
+    row('worker-service', 'worker-other-job', 7, 'BullMQTrace', {
+      ...job,
+      jobId: 'job-8',
+      phase: 'process',
+      parentSpanId: span(1),
+      attempt: 1,
+    }),
+    row('worker-service', 'worker-no-attempt', 8, 'BullMQTrace', {
+      ...job,
+      phase: 'process',
+      parentSpanId: span(1),
+    }),
+  ];
+  const roots = buildTraceCallTree(entries);
+  const graph = buildUniqueTraceCallGraph(buildTraceCallView(roots, new Set()));
+  expect(graph.nodes).toHaveLength(entries.length);
+  const failedEnqueue = graph.nodes.find(({ node }) => node.id === span(3))!.node;
+  expect(traceNodeKind(failedEnqueue)).toBe('enqueue');
+  expect(failedEnqueue.row.parsed.queueEvent?.jobId).toBeUndefined();
+  expect(traceCallStatus(failedEnqueue.row.parsed, 'INFO')).toBe('failed');
+  const unlinked = roots.find(({ id }) => id === span(6))!;
+  expect(traceNodeKind(unlinked)).toBe('worker');
+  expect(unlinked.missingParent).toBe(true);
+});
 
 describe('trace log presentation', () => {
   it.each([true, false])(

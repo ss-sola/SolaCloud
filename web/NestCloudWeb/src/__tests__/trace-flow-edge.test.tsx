@@ -111,37 +111,31 @@ describe('trace flow edge', () => {
     scene.expectStaticGeometry();
   });
 
-  it('animates a playback link only while its recorded call is running', () => {
+  it('uses the ordinary particles for running playback links and removes them otherwise', () => {
     const { container, rerender } = render(
       <svg>
-        <TraceFlowEdge edge={cachedEdge} playbackState="pending" />
+        <TraceFlowEdge edge={cachedEdge} />
       </svg>,
     );
-    const link = container.querySelector('[data-playback-state]')!;
-    const pulse = () => link.querySelector('path[pathLength="100"]');
-    expect(link).toHaveAttribute('data-playback-state', 'pending');
-    expect(pulse()).not.toBeInTheDocument();
-    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
-
-    rerender(
-      <svg>
-        <TraceFlowEdge edge={cachedEdge} playbackState="running" />
-      </svg>,
-    );
-    expect(pulse()).toHaveAttribute('d', cachedEdge.path);
-    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
-    rerender(
-      <svg>
-        <TraceFlowEdge edge={cachedEdge} playbackState="running" playbackPaused />
-      </svg>,
-    );
-    expect(link).toHaveAttribute('data-playback-paused', 'true');
+    const particles = () => [...container.querySelectorAll('[data-trace-flow]')];
+    const ordinary = particles().map(({ outerHTML }) => outerHTML);
+    expect(ordinary).toHaveLength(1);
+    for (const playbackState of ['pending', 'running'] as const) {
+      rerender(
+        <svg>
+          <TraceFlowEdge edge={cachedEdge} playbackState={playbackState} />
+        </svg>,
+      );
+      expect(particles().map(({ outerHTML }) => outerHTML)).toEqual(
+        playbackState === 'running' ? ordinary : [],
+      );
+    }
 
     act(() => {
       media.matches = true;
       media.dispatchEvent(new Event('change'));
     });
-    expect(pulse()).not.toBeInTheDocument();
+    expect(particles()).toHaveLength(0);
     act(() => {
       media.matches = false;
       media.dispatchEvent(new Event('change'));
@@ -151,9 +145,7 @@ describe('trace flow edge', () => {
         <TraceFlowEdge edge={cachedEdge} playbackState="succeeded" />
       </svg>,
     );
-    expect(link).toHaveAttribute('data-playback-state', 'succeeded');
-    expect(pulse()).not.toBeInTheDocument();
-    expect(link.querySelector('[data-trace-flow]')).not.toBeInTheDocument();
+    expect(particles()).toHaveLength(0);
   });
 
   it('reuses the arrowless flow effect for method links while keeping them interactive', () => {

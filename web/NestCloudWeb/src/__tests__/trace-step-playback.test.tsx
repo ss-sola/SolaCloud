@@ -45,8 +45,14 @@ function recordedSteps(calls: RecordedCall[]) {
   }));
 }
 
-function Player({ steps }: { steps: readonly TracePlaybackStep[] }) {
-  const playback = useTraceStepPlayback(steps);
+function Player({
+  steps,
+  onManualStep,
+}: {
+  steps: readonly TracePlaybackStep[];
+  onManualStep?: (step: TracePlaybackStep) => void;
+}) {
+  const playback = useTraceStepPlayback(steps, onManualStep);
   return (
     <>
       <TraceStepPlayback playback={playback} />
@@ -108,15 +114,13 @@ it('uses actual start and end times, keeps overlapping calls active, and resets 
 
 it('pauses between boundaries without losing time and supports manual traversal and reset', () => {
   vi.useFakeTimers();
-  render(
-    <Player
-      steps={recordedSteps([
-        { number: 3, at: 0, duration: 140 },
-        { number: 6, at: 40, duration: 12 },
-        { number: 9, at: 71, duration: 16 },
-      ])}
-    />,
-  );
+  const onManualStep = vi.fn();
+  const steps = recordedSteps([
+    { number: 3, at: 0, duration: 140 },
+    { number: 6, at: 40, duration: 12 },
+    { number: 9, at: 71, duration: 16 },
+  ]);
+  render(<Player steps={steps} onManualStep={onManualStep} />);
   const progress = screen.getByRole('status', { name: '步骤进度' });
   click('步骤播放');
   advanceTime(19);
@@ -128,14 +132,18 @@ it('pauses between boundaries without losing time and supports manual traversal 
   expect(progress).toHaveTextContent('1 / 3');
   advanceTime(1);
   expect(progress).toHaveTextContent('2 / 3');
+  expect(onManualStep).not.toHaveBeenCalled();
   click('上一步');
   expect(progress).toHaveTextContent('1 / 3');
+  expect(onManualStep).toHaveBeenNthCalledWith(1, steps[0]);
   click('下一步');
   expect(screen.getByTitle('#6 FileService.load')).toBeVisible();
+  expect(onManualStep).toHaveBeenNthCalledWith(2, steps[1]);
   click('重置');
   advanceTime(200);
   expect(progress).toHaveTextContent('0 / 3');
   expect(screen.queryByTitle('#3 FileService.load')).not.toBeInTheDocument();
+  expect(onManualStep).toHaveBeenCalledTimes(2);
 });
 
 it('allows manual selection of equal-time calls and does not invent durations for old logs', () => {

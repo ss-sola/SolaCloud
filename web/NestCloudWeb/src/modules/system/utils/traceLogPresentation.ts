@@ -17,6 +17,10 @@ interface TraceLogFields {
   methodDetails?: Record<string, TraceLogSection>;
   kind?: string;
   name?: string;
+  phase?: string;
+  queue?: string;
+  jobId?: string;
+  attempt?: number;
   outcome?: 'succeeded' | 'failed';
   traceMethodRpc?: boolean;
   method?: string;
@@ -51,19 +55,42 @@ export function parseLog(message: string) {
     context === 'TraceMethod' && fields?.kind === 'method' && typeof fields.name === 'string'
       ? fields.name
       : undefined;
-  return { content, context, nextLine, fields, spanId, methodName };
+  const queueEvent =
+    context === 'BullMQTrace' &&
+    fields?.kind === 'queue' &&
+    (fields.phase === 'enqueue' || fields.phase === 'process') &&
+    typeof fields.name === 'string' &&
+    fields.name.length > 0 &&
+    typeof fields.queue === 'string' &&
+    fields.queue.length > 0
+      ? {
+          phase: fields.phase,
+          name: fields.name,
+          queue: fields.queue,
+          jobId: typeof fields.jobId === 'string' && fields.jobId ? fields.jobId : undefined,
+          attempt:
+            typeof fields.attempt === 'number' &&
+            Number.isSafeInteger(fields.attempt) &&
+            fields.attempt > 0
+              ? fields.attempt
+              : undefined,
+        }
+      : undefined;
+  return { content, context, nextLine, fields, spanId, methodName, queueEvent };
 }
 
 export const methodOutcomeLabels = { succeeded: '成功', failed: '失败', neutral: '未知' } as const;
+export const queuePhaseLabels = { enqueue: '入队', process: 'Worker' } as const;
 
 export function traceCallStatus(
-  { context, fields, methodName }: ReturnType<typeof parseLog>,
+  { context, fields, methodName, queueEvent }: ReturnType<typeof parseLog>,
   level: TraceLogEntry['level'],
 ) {
-  if (methodName || (context === 'RemoteClientBase' && fields?.traceMethodRpc === true)) {
+  if (methodName || queueEvent || context === 'RemoteClientBase') {
     if (fields?.outcome === 'succeeded' || fields?.outcome === 'failed') return fields.outcome;
   }
   if (methodName) return 'neutral';
+  if (queueEvent) return level === 'ERROR' ? 'failed' : 'neutral';
   const status = fields?.status ?? 0;
   if (status >= 400 || level === 'ERROR') return 'failed';
   return status >= 200 && status < 300 ? 'succeeded' : 'neutral';
@@ -78,7 +105,19 @@ export function formatTraceRequest(fields?: TraceLogFields): string | undefined 
 
 export function summarizeTraceLog(message: string) {
   const parsed = parseLog(message);
-  const { content, nextLine, fields, context, methodName } = parsed;
+  const { content, nextLine, fields, context, methodName, queueEvent } = parsed;
+  if (queueEvent) {
+    return [
+      queuePhaseLabels[queueEvent.phase] + ' ' + queueEvent.name,
+      '队列 ' + queueEvent.queue,
+      queueEvent.jobId && '任务 ' + queueEvent.jobId,
+      queueEvent.attempt && '第 ' + queueEvent.attempt + ' 次执行',
+      methodOutcomeLabels[traceCallStatus(parsed, null)],
+      typeof fields?.durationMs === 'number' ? fields.durationMs + ' ms' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   if (methodName) {
     const result = methodOutcomeLabels[traceCallStatus(parsed, null)];
     const duration = typeof fields?.durationMs === 'number' ? `${fields.durationMs} ms` : '';
@@ -99,7 +138,7 @@ export function orderTraceLogEntries(entries: TraceLogEntry[]) {
   const timeline = entries
     .map((entry) => {
       const parsed = parseLog(entry.message);
-      const { context, fields, methodName } = parsed;
+      const { context, fields, methodName, queueEvent } = parsed;
       const gatewayCall = entry.service === 'gateway-service' && context === 'GatewayProxyService';
       const startedAtMs = fields?.startedAtMs;
       const hasStartTime =
@@ -107,7 +146,9 @@ export function orderTraceLogEntries(entries: TraceLogEntry[]) {
           context === 'SystemRequestLog' ||
           context === 'ServiceRequestLog' ||
           context === 'RemoteClientBase' ||
-          !!methodName) &&
+          context === 'HttpAccess' ||
+          !!methodName ||
+          !!queueEvent) &&
         typeof startedAtMs === 'number' &&
         Number.isSafeInteger(startedAtMs) &&
         startedAtMs > 0 &&
@@ -189,7 +230,7 @@ export function buildTraceCallTree(entries: TraceLogEntry[]): TraceCallNode[] {
   const primary = new Map<string, number>();
 
   for (const row of orderTraceLogEntries(entries)) {
-    const { context, fields, spanId, methodName } = row.parsed;
+    const { context, fields, spanId, methodName, queueEvent } = row.parsed;
     const inbound = spanKey(spanId);
     const remote = context === 'RemoteClientBase' ? spanKey(fields?.spanId) : undefined;
     const id = remote ?? inbound ?? row.entry.entryId;
@@ -198,10 +239,11 @@ export function buildTraceCallTree(entries: TraceLogEntry[]): TraceCallNode[] {
     node.logs.push(row.entry);
 
     const gateway = context === 'GatewayProxyService';
-    const completion = context === 'SystemRequestLog' || context === 'ServiceRequestLog';
+    const completion =
+      context === 'SystemRequestLog' || context === 'ServiceRequestLog' || context === 'HttpAccess';
     const remoteCompletion =
       remote && (typeof fields?.durationMs === 'number' || typeof fields?.status === 'number');
-    const rank = gateway || completion || methodName ? 3 : remoteCompletion ? 2 : 1;
+    const rank = gateway || completion || methodName || queueEvent ? 3 : remoteCompletion ? 2 : 1;
     if (rank > (primary.get(id) ?? 0)) {
       primary.set(id, rank);
       node.row = row;
@@ -209,7 +251,7 @@ export function buildTraceCallTree(entries: TraceLogEntry[]): TraceCallNode[] {
     const explicitParent = spanKey(fields?.parentSpanId);
     const parentId = remote
       ? (explicitParent ?? inbound)
-      : gateway || completion || methodName
+      : gateway || completion || methodName || queueEvent
         ? explicitParent
         : undefined;
     if (parentId && parentId !== id) parentIds.set(id, parentId);
@@ -229,6 +271,7 @@ export function buildTraceCallTree(entries: TraceLogEntry[]): TraceCallNode[] {
       !parent &&
       !parentId &&
       !node.row.parsed.methodName &&
+      !node.row.parsed.queueEvent &&
       node.row.entry.service !== 'gateway-service'
     ) {
       const entry = node.row.entry;
@@ -268,6 +311,8 @@ function tracePortOffset(width: number, index: number, count: number) {
 
 export function traceNodeKind(node: TraceCallNode) {
   if (node.row.parsed.methodName) return 'method';
+  if (node.row.parsed.queueEvent)
+    return node.row.parsed.queueEvent.phase === 'enqueue' ? 'enqueue' : 'worker';
   if (node.row.parsed.context === 'RemoteClientBase') return 'rpc';
   return node.row.gatewayCall ? 'gateway' : 'service';
 }
@@ -294,7 +339,7 @@ export function numberTraceCalls(roots: TraceCallNode[]): Map<string, number> {
 function isLocalTraceAction(group: TraceCallNode, node: TraceCallNode) {
   const kind = traceNodeKind(node);
   return (
-    (kind === 'method' || kind === 'rpc') &&
+    (kind === 'method' || kind === 'rpc' || kind === 'enqueue') &&
     node.row.entry.service === group.row.entry.service &&
     node.row.entry.instance === group.row.entry.instance
   );
@@ -322,7 +367,10 @@ export function buildTraceCallView(roots: TraceCallNode[], excludedMethods: Read
   while (stack.length) {
     const { node, group, destination, viaHidden, viaHiddenFailed, missingAncestor } = stack.pop()!;
     const methodName = node.row.parsed.methodName;
-    grouped ||= methodName !== undefined || node.row.parsed.fields?.traceMethodRpc === true;
+    grouped ||=
+      methodName !== undefined ||
+      !!node.row.parsed.queueEvent ||
+      node.row.parsed.fields?.traceMethodRpc === true;
 
     const hide = methodName !== undefined && excludedMethods.has(methodName);
     if (methodName !== undefined) {
@@ -411,11 +459,28 @@ function safeRpcTarget(target?: string) {
   }
 }
 
-function traceCallIdentity({ row }: TraceCallNode) {
+function traceCallIdentity({ row }: TraceCallNode, parent?: TraceCallNode) {
   const { service } = row.entry;
-  const { methodName, context, fields } = row.parsed;
+  const { methodName, context, fields, queueEvent } = row.parsed;
   if (!service) return;
   if (methodName) return JSON.stringify(['method', service, methodName]);
+  if (queueEvent) {
+    const enqueuedJob = parent?.row.parsed.queueEvent;
+    if (
+      queueEvent.phase === 'process' &&
+      queueEvent.jobId &&
+      queueEvent.attempt &&
+      parent &&
+      parent.id === spanKey(fields?.parentSpanId) &&
+      enqueuedJob?.phase === 'enqueue' &&
+      enqueuedJob.queue === queueEvent.queue &&
+      enqueuedJob.jobId === queueEvent.jobId &&
+      enqueuedJob.name === queueEvent.name
+    ) {
+      return JSON.stringify(['worker', service, parent.id, queueEvent.queue, queueEvent.jobId]);
+    }
+    return;
+  }
 
   const outbound = context === 'RemoteClientBase';
   if (!outbound && context !== 'SystemRequestLog' && context !== 'ServiceRequestLog') return;
@@ -434,11 +499,11 @@ function traceCallIdentity({ row }: TraceCallNode) {
 /** Keep one visual node per method or endpoint and preserve each numbered execution. */
 export function buildUniqueTraceCallGraph(view: ReturnType<typeof buildTraceCallView>) {
   const ordered = [...view.roots];
-  const callers = new Map<string, string>();
+  const callers = new Map<string, TraceCallNode>();
   for (const parent of ordered) {
     for (const child of parent.children) {
       ordered.push(child);
-      callers.set(child.id, parent.id);
+      callers.set(child.id, parent);
     }
   }
   ordered.sort((left, right) => view.numbers.get(left.id)! - view.numbers.get(right.id)!);
@@ -448,7 +513,7 @@ export function buildUniqueTraceCallGraph(view: ReturnType<typeof buildTraceCall
   const callsByNode = new Map<string, TraceCallNode[]>();
   const nodeByCall = new Map<string, string>();
   for (const node of ordered) {
-    const identity = traceCallIdentity(node);
+    const identity = traceCallIdentity(node, callers.get(node.id));
     const id = (identity && canonicalCalls.get(identity)) || node.id;
     nodeByCall.set(node.id, id);
     const calls = callsByNode.get(id);
@@ -497,7 +562,7 @@ export function buildUniqueTraceCallGraph(view: ReturnType<typeof buildTraceCall
       if (targetId === node.id) roots.push(visualNodes.get(targetId)!);
       continue;
     }
-    const sourceId = nodeByCall.get(parentCall)!;
+    const sourceId = nodeByCall.get(parentCall.id)!;
     const key = relationshipKey(sourceId, targetId);
     const prior = relationships.get(key);
     const failed =
@@ -657,7 +722,11 @@ export function layoutTraceCallTree(
   const remaining = [...roots];
   while (remaining.length) {
     const node = remaining.pop()!;
-    if (node.row.parsed.methodName || node.row.parsed.fields?.traceMethodRpc === true) {
+    if (
+      node.row.parsed.methodName ||
+      node.row.parsed.queueEvent ||
+      node.row.parsed.fields?.traceMethodRpc === true
+    ) {
       return { ...layoutTraceGroups(roots), numbers };
     }
     for (const child of node.children) remaining.push(child);
@@ -739,6 +808,11 @@ const BRANCH_OFFSETS = [0, 32, 14] as const;
 const METHOD_NODE = { width: 282, height: 76 };
 const HTTP_NODE = { width: GROUP_COLUMN_WIDTH, height: 102 };
 
+function traceNodeSize(node: TraceCallNode) {
+  const kind = traceNodeKind(node);
+  return kind === 'gateway' || kind === 'service' ? HTTP_NODE : METHOD_NODE;
+}
+
 interface TraceServiceGroup {
   root: TraceCallNode;
   rows: (TraceNodePosition & { depth: number; parentId?: string })[];
@@ -758,15 +832,12 @@ interface TraceGroupLink {
 function collectTraceGroup(root: TraceCallNode): TraceServiceGroup {
   const rows: TraceServiceGroup['rows'] = [];
   const branches: TraceServiceGroup['branches'] = [];
-  const rootKind = traceNodeKind(root);
-  const rootHeight =
-    rootKind === 'method' || rootKind === 'rpc' ? METHOD_NODE.height : HTTP_NODE.height;
+  const rootHeight = traceNodeSize(root).height;
   let nextColumn = 0;
   let height = 0;
 
   function add(node: TraceCallNode, depth: number, parentId?: string): number {
-    const kind = traceNodeKind(node);
-    const size = kind === 'method' || kind === 'rpc' ? METHOD_NODE : HTTP_NODE;
+    const size = traceNodeSize(node);
     const y =
       GROUP_TOP + (depth ? rootHeight + ROW_GAP + (depth - 1) * (METHOD_NODE.height + ROW_GAP) : 0);
     const row = { node, depth, parentId, x: 0, y, ...size };
@@ -812,8 +883,10 @@ function layoutTraceGroups(roots: TraceCallNode[]): TraceTreeLayout {
   function position(group: TraceServiceGroup, left: number, top: number, depth: number) {
     const { root, rows, branches, subtreeWidth, width, height } = group;
     const x = left + (subtreeWidth - width) / 2;
-    const isGateway = traceNodeKind(root) === 'gateway';
-    const label = isGateway ? '入口网关' : `${root.row.entry.service || '未知服务'} · 服务边界`;
+    const kind = traceNodeKind(root);
+    const service = root.row.entry.service || '未知服务';
+    const label =
+      kind === 'gateway' ? '入口网关' : `${service} · ${kind === 'worker' ? 'Worker' : '服务边界'}`;
     groups.push({ id: root.id, x, y: top, width, height, label });
     bottom = Math.max(bottom, top + height);
     const local = new Map<string, TraceNodePosition>();
