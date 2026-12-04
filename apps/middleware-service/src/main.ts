@@ -1,6 +1,5 @@
 import { HttpTraceLog } from '@solacloud/http-trace-log';
-import { Logger } from '@nestjs/common';
-import { AppLogger, bootstrap } from '@nest-cloud/sdk';
+import { AppLogger, bootstrap, TraceLogger } from '@nest-cloud/sdk';
 import { ExpressAdapter } from '@bull-board/express';
 import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
@@ -21,8 +20,9 @@ HttpTraceLog.installSdkLogPolicy(AppLogger);
 void bootstrap({
   AppModule,
   validateConfig: MiddlewareServiceConfig,
+  http: { accessLog: false },
   configureApp: (app) => {
-    app.use(HttpTraceLog.observe(new Logger('ServiceRequestLog')));
+    app.use(HttpTraceLog.observe(new TraceLogger('ServiceRequestLog')));
     const uploadRoot = MiddlewareConfigUtil.getString(
       MiddlewareConfigKeys.UploadRootDir,
       DEFAULT_UPLOAD_ROOT_DIR,

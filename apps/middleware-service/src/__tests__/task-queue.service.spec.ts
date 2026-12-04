@@ -5,15 +5,30 @@ const { MockQueue, queueInstances, redisQuit, MockRedis } = vi.hoisted(() => {
 
   class MockQueue {
     name: string;
-    add = vi.fn();
+    nextMetadata?: string;
+    add = vi.fn((name: string, data: unknown, options?: object) =>
+      this.addJob(
+        name,
+        data,
+        this.nextMetadata ? { ...options, telemetry: { metadata: this.nextMetadata } } : options,
+      ),
+    );
+    enqueue = vi.fn();
     getJobSchedulers = vi.fn();
     upsertJobScheduler = vi.fn();
     getJob = vi.fn();
     close = vi.fn();
 
-    constructor(name: string) {
+    constructor(
+      name: string,
+      readonly options: unknown,
+    ) {
       this.name = name;
       queueInstances.push(this);
+    }
+
+    protected addJob(name: string, data: unknown, options?: object) {
+      return this.enqueue(name, data, options);
     }
   }
 
@@ -32,7 +47,7 @@ vi.mock('ioredis', () => ({
   default: MockRedis,
 }));
 
-import { ProjectException } from '@nest-cloud/sdk';
+import { ContextService, ProjectException } from '@nest-cloud/sdk';
 import { TaskQueueService } from '../modules/task/service/task-queue.service';
 import {
   TASK_UPLOAD_CLEANUP_JOB_NAME,
@@ -68,23 +83,60 @@ describe('TaskQueueService', () => {
     expect(queueNames).toContain(TASK_UPLOAD_CLEANUP_QUEUE_NAME);
     expect(queueNames).toContain(ATTACHMENT_VECTORIZE_QUEUE_NAME);
     expect(queueNames).toContain(ATTACHMENT_VECTORIZE_COMPLETE_QUEUE_NAME);
+    expect(
+      queueInstances.every((queue) => queue.options.telemetry === service.getTelemetry()),
+    ).toBe(true);
   });
 
   it('routes jobs to task specific queue', async () => {
     const service = new TaskQueueService();
     const job = createJob('1');
-    queueInstances[0].add.mockResolvedValue(job);
+    queueInstances[0].enqueue.mockResolvedValue(job);
 
     const record = await service.addJob(TASK_UPLOAD_CLEANUP_JOB_NAME, {
       ok: true,
     });
 
-    expect(queueInstances[0].add).toHaveBeenCalledWith(
+    expect(queueInstances[0].enqueue).toHaveBeenCalledWith(
       TASK_UPLOAD_CLEANUP_JOB_NAME,
       { ok: true },
       expect.objectContaining({ removeOnComplete: true }),
     );
     expect(record.queueName).toBe(TASK_UPLOAD_CLEANUP_QUEUE_NAME);
+  });
+
+  it('keeps native job telemetry, retry defaults, and business headers when calling Queue.add directly', async () => {
+    const service = new TaskQueueService();
+    const queue = queueInstances[1];
+    queue.nextMetadata = 'native carrier';
+    queue.enqueue.mockResolvedValue(createJob('1'));
+    const request = vi.spyOn(ContextService, 'getOptionalReq').mockReturnValue({
+      headers: {
+        authorization: 'test-authorization',
+        cookie: 'test-session',
+        traceparent: 'previous trace',
+        'idempotency-key': 'previous operation',
+      },
+    } as unknown as ReturnType<typeof ContextService.getOptionalReq>);
+    try {
+      await service
+        .getQueue(ATTACHMENT_VECTORIZE_JOB_NAME)
+        .add(ATTACHMENT_VECTORIZE_JOB_NAME, { fileId: 10 });
+      expect(queue.enqueue).toHaveBeenCalledWith(
+        ATTACHMENT_VECTORIZE_JOB_NAME,
+        { fileId: 10, _headers: { authorization: 'test-authorization', cookie: 'test-session' } },
+        {
+          attempts: expect.any(Number),
+          backoff: { type: 'exponential', delay: expect.any(Number) },
+          delay: 0,
+          removeOnComplete: true,
+          removeOnFail: false,
+          telemetry: { metadata: 'native carrier' },
+        },
+      );
+    } finally {
+      request.mockRestore();
+    }
   });
 
   it('rejects unsupported task types', async () => {
@@ -102,13 +154,21 @@ describe('TaskQueueService', () => {
     ]);
     queue.upsertJobScheduler.mockResolvedValue(createJob('repeat:previous-key:1'));
 
-    const record = await service.addRepeatableJob(TASK_UPLOAD_CLEANUP_JOB_NAME, { ok: true }, pattern);
+    const record = await service.addRepeatableJob(
+      TASK_UPLOAD_CLEANUP_JOB_NAME,
+      { ok: true },
+      pattern,
+    );
     expect(record.id).toBe('repeat:previous-key:1');
-    expect(queue.upsertJobScheduler).toHaveBeenCalledWith('previous-key', { pattern }, {
-      name: TASK_UPLOAD_CLEANUP_JOB_NAME,
-      data: { ok: true },
-      opts: { removeOnComplete: true, removeOnFail: false },
-    });
+    expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+      'previous-key',
+      { pattern },
+      {
+        name: TASK_UPLOAD_CLEANUP_JOB_NAME,
+        data: { ok: true },
+        opts: { removeOnComplete: true, removeOnFail: false, telemetry: { omitContext: true } },
+      },
+    );
     expect(queue.add).not.toHaveBeenCalled();
   });
 

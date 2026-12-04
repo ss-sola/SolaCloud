@@ -10,7 +10,7 @@ HttpTraceLog.installSdkLogPolicy(AppLogger);
 void bootstrap({
   AppModule,
   validateConfig: GatewayConfig,
-  http: { bodyParser: false, cors: false, session: false },
+  http: { bodyParser: false, cors: false, session: false, accessLog: false },
   configureApp: (app) => {
     const proxy = app.get(GatewayProxyService);
     app.enableShutdownHooks();

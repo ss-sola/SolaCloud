@@ -1,5 +1,5 @@
-import { ContextService, getConfig, ResponseUtil } from '@nest-cloud/sdk';
-import { Injectable, Logger } from '@nestjs/common';
+import { ContextService, getConfig, ResponseUtil, TraceLogger } from '@nest-cloud/sdk';
+import { Injectable } from '@nestjs/common';
 import { HttpTraceLog } from '@solacloud/http-trace-log';
 import type { Request, Response } from 'express';
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http';
@@ -21,7 +21,7 @@ type Exchange = {
 
 @Injectable()
 export class GatewayProxyService {
-  private readonly log = new Logger(GatewayProxyService.name);
+  private readonly log = new TraceLogger(GatewayProxyService.name);
   private readonly trustedProxyIps = GatewayConfig.trustedProxyIps();
   private readonly allowedOrigins = GatewayConfig.allowedOrigins();
   private readonly connectMs = getConfig<number>('GatewayConnectTimeoutMs');

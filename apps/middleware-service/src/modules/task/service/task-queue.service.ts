@@ -1,4 +1,4 @@
-import { ContextService, ProjectException } from '@nest-cloud/sdk';
+import { ContextService, createBullMQTelemetry, ProjectException } from '@nest-cloud/sdk';
 import { Injectable } from '@nestjs/common';
 import { Job, JobsOptions, Queue, QueueOptions } from 'bullmq';
 import Redis from 'ioredis';
@@ -22,21 +22,39 @@ const STRIP_HEADERS = new Set([
   'idempotency-key',
 ]);
 
-/** 从当前请求上下文提取需要透传的 header */
-function captureRequestHeaders(): Record<string, string> | undefined {
-  try {
-    const req = ContextService.getReq();
-    if (!req?.headers) return undefined;
-    const result = ContextService.getTraceHeaders();
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (!STRIP_HEADERS.has(key.toLowerCase()) && value) {
-        result[key] = Array.isArray(value) ? value[0] : value;
-      }
-    }
-    return Object.keys(result).length > 0 ? result : undefined;
-  } catch {
-    // 没有请求上下文时返回 undefined（如定时任务、worker 内部调用）
-    return undefined;
+/** 保留业务 RPC 所需请求头。链路上下文由 BullMQ 的 telemetry 独立保存。 */
+function withRequestHeaders(data: unknown) {
+  const request = ContextService.getOptionalReq();
+  if (!request?.headers) return data;
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (STRIP_HEADERS.has(name.toLowerCase())) continue;
+    const header = Array.isArray(value) ? value[0] : value;
+    if (header) headers[name] = header;
+  }
+  return Object.keys(headers).length ? { ...(data as object), _headers: headers } : data;
+}
+
+class TaskQueue extends Queue {
+  /** BullMQ 的 Queue.add 在写入 telemetry 元数据后调用此钩子。 */
+  protected override addJob(name: string, data: unknown, options?: JobsOptions): Promise<Job> {
+    return super.addJob(name, withRequestHeaders(data), {
+      attempts: MiddlewareConfigUtil.getNumber(
+        MiddlewareConfigKeys.QueueDefaultAttempts,
+        DEFAULT_QUEUE_DEFAULT_ATTEMPTS,
+      ),
+      backoff: {
+        type: 'exponential',
+        delay: MiddlewareConfigUtil.getNumber(
+          MiddlewareConfigKeys.QueueDefaultBackoffMs,
+          DEFAULT_QUEUE_DEFAULT_BACKOFF_MS,
+        ),
+      },
+      delay: 0,
+      removeOnComplete: true,
+      removeOnFail: false,
+      ...options,
+    });
   }
 }
 
@@ -44,6 +62,7 @@ function captureRequestHeaders(): Record<string, string> | undefined {
 export class TaskQueueService {
   private readonly redis: Redis;
   private readonly queues = new Map<string, Queue>();
+  private readonly telemetry = createBullMQTelemetry();
 
   constructor() {
     const prefix = this.getPrefix();
@@ -51,9 +70,10 @@ export class TaskQueueService {
     const options: QueueOptions = {
       connection: this.redis,
       prefix,
+      telemetry: this.telemetry,
     };
     for (const definition of TASK_QUEUE_DEFINITIONS) {
-      this.queues.set(definition.taskName, new Queue(definition.queueName, options));
+      this.queues.set(definition.taskName, new TaskQueue(definition.queueName, options));
     }
   }
 
@@ -73,51 +93,34 @@ export class TaskQueueService {
     return this.redis;
   }
 
+  getTelemetry(): NonNullable<QueueOptions['telemetry']> {
+    return this.telemetry;
+  }
+
   getPrefix() {
     return MiddlewareConfigUtil.getString(MiddlewareConfigKeys.QueuePrefix, DEFAULT_QUEUE_PREFIX);
   }
 
   async addJob<T = Record<string, unknown>>(name: string, data?: T, delayMs = 0) {
     const queue = this.getRequiredQueue(name);
-    const jobsOptions: JobsOptions = {
-      attempts: MiddlewareConfigUtil.getNumber(
-        MiddlewareConfigKeys.QueueDefaultAttempts,
-        DEFAULT_QUEUE_DEFAULT_ATTEMPTS,
-      ),
-      backoff: {
-        type: 'exponential',
-        delay: MiddlewareConfigUtil.getNumber(
-          MiddlewareConfigKeys.QueueDefaultBackoffMs,
-          DEFAULT_QUEUE_DEFAULT_BACKOFF_MS,
-        ),
-      },
-      delay: delayMs,
-      removeOnComplete: true,
-      removeOnFail: false,
-    };
-    // 自动捕获当前请求的 header 存入 data，供 worker 恢复上下文
-    const headers = captureRequestHeaders();
-    const enrichedData = headers
-      ? { ...(data as Record<string, unknown>), _headers: headers }
-      : data;
-    return this.toRecord(await queue.add(name, enrichedData ?? {}, jobsOptions), queue.name);
+    return this.toRecord(await queue.add(name, data ?? {}, { delay: delayMs }), queue.name);
   }
 
   async addRepeatableJob<T = Record<string, unknown>>(name: string, data: T, pattern: string) {
     const queue = this.getRequiredQueue(name);
-    // 自动捕获当前请求的 header 存入 data，供 worker 恢复上下文
-    const headers = captureRequestHeaders();
-    const enrichedData = headers
-      ? { ...(data as Record<string, unknown>), _headers: headers }
-      : data;
     // BullMQ 5 schedules live in the same set. Reuse the existing key when
     // migrating so the previously delayed cleanup job is replaced in place.
     const existing = (await queue.getJobSchedulers()).find((scheduler) => scheduler.name === name);
-    const job = await queue.upsertJobScheduler(existing?.key ?? name, { pattern }, {
-      name,
-      data: enrichedData,
-      opts: { removeOnComplete: true, removeOnFail: false },
-    });
+    const job = await queue.upsertJobScheduler(
+      existing?.key ?? name,
+      { pattern },
+      {
+        name,
+        data: withRequestHeaders(data),
+        // 每次定时执行独立起链，避免将调度时的上下文沿用到之后的周期。
+        opts: { removeOnComplete: true, removeOnFail: false, telemetry: { omitContext: true } },
+      },
+    );
     return this.toRecord(job, queue.name);
   }
 

@@ -10,6 +10,7 @@ HttpTraceLog.installSdkLogPolicy(AppLogger);
 void bootstrap({
   AppModule,
   validateConfig: SystemServiceConfig,
+  http: { accessLog: false },
   configureApp: (app) => {
     const trusted = getConfig<string>('TrustedProxyIps', '')
       .split(',')

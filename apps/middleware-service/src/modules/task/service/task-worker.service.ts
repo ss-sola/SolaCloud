@@ -1,16 +1,24 @@
-import { AfterApplicationBootstrap, ContextService } from '@nest-cloud/sdk';
+import {
+  AfterApplicationBootstrap,
+  ContextService,
+  TraceMethod,
+  type ResponseUtil,
+} from '@nest-cloud/sdk';
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { Worker } from 'bullmq';
+import { Worker, type Job, type WorkerOptions } from 'bullmq';
 import { createHash } from 'node:crypto';
 import { MiddlewareConfigKeys } from '../../../config-keys';
 import { MiddlewareConfigUtil } from '../../../utils/middleware-config.util';
-import { RagServiceClient } from '../../../client/rag-service.client';
+import {
+  RagServiceClient,
+  type AttachmentDescribeInput,
+  type AutoVectorizeForm,
+} from '../../../client/rag-service.client';
 import {
   DEFAULT_QUEUE_CLEANUP_CRON,
   DEFAULT_QUEUE_DEFAULT_CONCURRENCY,
   TASK_UPLOAD_CLEANUP_JOB_NAME,
   TASK_UPLOAD_CLEANUP_QUEUE_NAME,
-  ATTACHMENT_VECTORIZE_JOB_NAME,
   ATTACHMENT_VECTORIZE_QUEUE_NAME,
   ATTACHMENT_VECTORIZE_COMPLETE_JOB_NAME,
   ATTACHMENT_VECTORIZE_COMPLETE_QUEUE_NAME,
@@ -20,17 +28,16 @@ import { DEFAULT_UPLOAD_TEMP_TTL_MS } from '../../file/file.constants';
 import { FileService } from '../../file/service/file.service';
 import { FileUploadSessionService } from '../../file/service/file-upload-session.service';
 
-/**
- * 创建带上下文恢复的 worker 处理器。
- * 将 job data 中的 _headers 注入到 ContextService.setStore，
- * 使 RemoteClientBase 能正常获取 header 透传给下游服务。
- */
-function createWorkerHandler(fn: (job: any) => Promise<unknown>): (job: any) => Promise<unknown> {
-  return async (job) => {
-    const headers = job.data?._headers as Record<string, string> | undefined;
-    const fakeReq = { headers: headers ?? {} } as any;
-    return ContextService.setStore({ req: fakeReq, res: {} as any }, () => fn(job));
-  };
+type TaskJob<Data extends object = object> = Job<Data & { _headers?: Record<string, string> }>;
+
+/** 在原生消费 span 中恢复业务 RPC 所需请求头。旧任务沿用原有传播头。 */
+function createWorkerHandler<Data extends object>(fn: (job: TaskJob<Data>) => Promise<unknown>) {
+  return (job: TaskJob<Data>) =>
+    ContextService.withQueueJob(
+      job.data?._headers,
+      () => fn(job),
+      Boolean(job.opts?.telemetry?.metadata),
+    );
 }
 
 @Injectable()
@@ -78,6 +85,15 @@ export class TaskWorkerService implements AfterApplicationBootstrap, OnModuleDes
     await this.taskQueueService.close();
   }
 
+  private workerOptions(concurrency: number): WorkerOptions {
+    return {
+      connection: this.taskQueueService.getConnection(),
+      prefix: this.taskQueueService.getPrefix(),
+      telemetry: this.taskQueueService.getTelemetry(),
+      concurrency,
+    };
+  }
+
   private createUploadCleanupWorker(concurrency: number) {
     const worker = new Worker(
       TASK_UPLOAD_CLEANUP_QUEUE_NAME,
@@ -85,11 +101,7 @@ export class TaskWorkerService implements AfterApplicationBootstrap, OnModuleDes
         files: this.fileService.cleanupExpiredTemporaryFiles(),
         sessions: this.fileUploadSessionService.cleanupExpiredUploadSessions(),
       })),
-      {
-        connection: this.taskQueueService.getConnection(),
-        prefix: this.taskQueueService.getPrefix(),
-        concurrency,
-      },
+      this.workerOptions(concurrency),
     );
 
     worker.on('failed', (job, error) => {
@@ -105,42 +117,8 @@ export class TaskWorkerService implements AfterApplicationBootstrap, OnModuleDes
   private createVectorizeWorker(concurrency: number) {
     const worker = new Worker(
       ATTACHMENT_VECTORIZE_QUEUE_NAME,
-      createWorkerHandler(async (job) => {
-        const data = job.data as {
-          fileId: number;
-          fileUrl: string;
-          mimeType: string;
-          fileName: string;
-        };
-        // BullMQ 保留 job 创建时间和 ID。重投沿用同一步骤身份，新 job 产生新身份。
-        const operationKey = createHash('sha256')
-          .update(JSON.stringify([job.queueQualifiedName, job.id, job.timestamp, job.name]))
-          .digest('hex');
-        const result = await ContextService.withOperationKey(operationKey, () =>
-          this.ragServiceClient.describeAttachment({
-            fileId: data.fileId,
-            fileUrl: data.fileUrl,
-            mimeType: data.mimeType,
-            fileName: data.fileName,
-          }),
-        );
-        // 描述生成成功后，触发向量化
-        if (result.data) {
-          await this.taskQueueService.addJob(ATTACHMENT_VECTORIZE_COMPLETE_JOB_NAME, {
-            fileId: data.fileId,
-            fileUrl: data.fileUrl,
-            mimeType: data.mimeType,
-            fileName: data.fileName,
-            description: result.data,
-          });
-        }
-        return result;
-      }),
-      {
-        connection: this.taskQueueService.getConnection(),
-        prefix: this.taskQueueService.getPrefix(),
-        concurrency,
-      },
+      createWorkerHandler((job: TaskJob<AttachmentDescribeInput>) => this.describeAttachment(job)),
+      this.workerOptions(concurrency),
     );
 
     worker.on('failed', (job, error) => {
@@ -153,30 +131,37 @@ export class TaskWorkerService implements AfterApplicationBootstrap, OnModuleDes
     this.workers.push(worker);
   }
 
+  @TraceMethod({
+    input: (job: TaskJob<AttachmentDescribeInput>) => ({ fileId: job.data.fileId }),
+    output: (result: ResponseUtil<string>) => ({ hasDescription: Boolean(result.data) }),
+  })
+  private async describeAttachment(job: TaskJob<AttachmentDescribeInput>) {
+    const { fileId, fileUrl, mimeType, fileName } = job.data;
+    // BullMQ 保留 job 创建时间和 ID。重投沿用同一步骤身份，新 job 产生新身份。
+    const operationKey = createHash('sha256')
+      .update(JSON.stringify([job.queueQualifiedName, job.id, job.timestamp, job.name]))
+      .digest('hex');
+    const result = await ContextService.withOperationKey(operationKey, () =>
+      this.ragServiceClient.describeAttachment({ fileId, fileUrl, mimeType, fileName }),
+    );
+    if (result.data) {
+      const queue = this.taskQueueService.getQueue(ATTACHMENT_VECTORIZE_COMPLETE_JOB_NAME);
+      await queue.add(ATTACHMENT_VECTORIZE_COMPLETE_JOB_NAME, {
+        fileId,
+        fileUrl,
+        mimeType,
+        fileName,
+        description: result.data,
+      });
+    }
+    return result;
+  }
+
   private createDescriptionCompleteWorker(concurrency: number) {
     const worker = new Worker(
       ATTACHMENT_VECTORIZE_COMPLETE_QUEUE_NAME,
-      createWorkerHandler(async (job) => {
-        const data = job.data as {
-          fileId: number;
-          fileUrl: string;
-          mimeType: string;
-          fileName: string;
-          description: string;
-        };
-        return this.ragServiceClient.autoVectorize({
-          fileId: data.fileId,
-          fileUrl: data.fileUrl,
-          mimeType: data.mimeType,
-          fileName: data.fileName,
-          description: data.description,
-        });
-      }),
-      {
-        connection: this.taskQueueService.getConnection(),
-        prefix: this.taskQueueService.getPrefix(),
-        concurrency,
-      },
+      createWorkerHandler((job: TaskJob<AutoVectorizeForm>) => this.vectorizeAttachment(job)),
+      this.workerOptions(concurrency),
     );
 
     worker.on('failed', (job, error) => {
@@ -187,5 +172,20 @@ export class TaskWorkerService implements AfterApplicationBootstrap, OnModuleDes
     });
 
     this.workers.push(worker);
+  }
+
+  @TraceMethod({
+    input: (job: TaskJob<AutoVectorizeForm>) => ({ fileId: job.data.fileId }),
+    output: (result: ResponseUtil<boolean>) => ({ vectorized: result.data === true }),
+  })
+  private async vectorizeAttachment(job: TaskJob<AutoVectorizeForm>) {
+    const { fileId, fileUrl, mimeType, fileName, description } = job.data;
+    return this.ragServiceClient.autoVectorize({
+      fileId,
+      fileUrl,
+      mimeType,
+      fileName,
+      description,
+    });
   }
 }
