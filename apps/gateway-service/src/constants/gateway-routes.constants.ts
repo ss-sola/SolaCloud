@@ -1,9 +1,18 @@
 import { UPSTREAM, type UpstreamName } from './gateway.constants';
 
-export type GatewayRoute = { upstream: UpstreamName; streaming?: true };
+export type GatewayRoute = { upstream: UpstreamName; streaming?: true; upstreamPath?: string };
 type RouteGroup = Readonly<Record<string, readonly string[]>>;
 
-// Each entry is a browser-facing operation. Transport methods use the same URL upstream.
+// 旧网页仅在网关兼容，所有创作请求统一由独立服务处理。
+export const CREATION_PREFIX = '/api/creation/';
+export const LEGACY_CREATION_PREFIX = '/api/system/creation/';
+export const CREATION_ROUTES: RouteGroup = {
+  GET: ['list', 'edit', 'public/feed', 'public/item'],
+  POST: ['open', 'draft', 'release'],
+  PUT: ['profile', 'visibility'],
+  DELETE: ['draft', 'item'],
+};
+
 export const SYSTEM_ROUTES: RouteGroup = {
   GET: [
     'auth/current',
@@ -106,8 +115,8 @@ export const SYSTEM_ROUTES: RouteGroup = {
 };
 
 export const FILE_ROUTES: RouteGroup = {
-  GET: ['list', 'detail', 'tree'],
-  POST: ['upload/check', 'upload', 'upload/merge'],
+  GET: ['list', 'detail', 'tree', 'creation/preview', 'creation/public'],
+  POST: ['upload/check', 'upload', 'upload/merge', 'creation/upload'],
   DELETE: ['remove'],
 };
 
@@ -125,6 +134,7 @@ export const CHAT_ROUTES: RouteGroup = {
 const CALL_GRAPH_ROUTES: RouteGroup = { POST: ['scan', 'graph', 'start', 'stop'] };
 
 export const GATEWAY_ROUTE_GROUPS = [
+  { prefix: CREATION_PREFIX, routes: CREATION_ROUTES, upstream: UPSTREAM.creation },
   { prefix: '/api/call-graph/', routes: CALL_GRAPH_ROUTES, upstream: UPSTREAM.callGraph },
   { prefix: '/api/system/', routes: SYSTEM_ROUTES, upstream: UPSTREAM.system },
   { prefix: '/api/file/', routes: FILE_ROUTES, upstream: UPSTREAM.file },

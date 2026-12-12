@@ -1,5 +1,7 @@
 /** middleware-service specific config keys. */
 export const MiddlewareConfigKeys = {
+  /** 创作媒体专用目录，不挂载静态路由。 */
+  CreationMediaRootDir: 'CreationMediaRootDir',
   /** Redis URL for shared session storage; absent means in-memory fallback. */
   SessionRedisUrl: 'SessionRedisUrl',
   /** Cookie signing secret for shared session (required to enable session). */

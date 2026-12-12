@@ -6,6 +6,8 @@
  */
 import { lazy, type ComponentType } from 'react';
 
+const CreationPage = lazy(() => import('../../modules/creation/pages/CreationPage'));
+
 // ── system 域页面（按路由懒加载）
 const AccountPage = lazy(async () => ({
   default: (await import('../../modules/system/pages/AccountPage')).AccountPage,
@@ -260,6 +262,22 @@ const appRoutes: AppRoute[] = [
       requiresAuth: true,
       permissions: [],
       routeRoot: 'system',
+    },
+  },
+
+  {
+    name: 'creation',
+    path: '/system/creation',
+    component: CreationPage,
+    meta: {
+      title: '我的创作',
+      description: '写随记、文章和互动作品，管理个人主页与草稿。',
+      requiresAuth: true,
+      permissions: ['creation:menu', 'creation:read'],
+      routeRoot: 'system',
+      hideHeader: true,
+      hideInfoStrip: true,
+      viewportWorkspace: true,
     },
   },
 

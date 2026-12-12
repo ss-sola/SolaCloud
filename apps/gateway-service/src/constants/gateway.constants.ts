@@ -3,6 +3,7 @@ import { REGISTRY_LEASE_TIMEOUT_MS } from '@nest-cloud/sdk';
 export const GATEWAY_MODE = { static: 'static', registry: 'registry' } as const;
 export const UPSTREAM = {
   system: 'system-service',
+  creation: 'creation-service',
   file: 'middleware-service',
   rag: 'rag-service',
   callGraph: 'call-graph-service',
@@ -14,6 +15,7 @@ export const GATEWAY_DEFAULTS = {
   allowedOrigins:
     'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173',
   systemUrl: 'http://127.0.0.1:3200',
+  creationUrl: 'http://127.0.0.1:3600',
   fileUrl: 'http://127.0.0.1:3300',
   ragUrl: 'http://127.0.0.1:3400',
   callGraphUrl: 'http://127.0.0.1:3500',

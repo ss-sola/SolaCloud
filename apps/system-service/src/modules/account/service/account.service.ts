@@ -1,11 +1,20 @@
 import { BaseService, getConfig, ProjectException } from '@nest-cloud/sdk';
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, FindOptionsWhere, ILike, In, Repository } from 'typeorm';
+import {
+  DataSource,
+  type DeepPartial,
+  FindOptionsWhere,
+  ILike,
+  In,
+  MoreThan,
+  Repository,
+} from 'typeorm';
 import { PageResult } from '../../../utils/pagination.types';
 import { PaginationUtil } from '../../../utils/pagination.util';
 import { LoginLogService } from './login-log.service';
 import {
+  ACCOUNT_ACCESS_BATCH_SIZE,
   ACCOUNT_AVATAR_UPLOAD_BUSINESS_TYPE,
   ACCOUNT_AVATAR_UPLOAD_SCENE,
   ACCOUNT_AVATAR_UPLOAD_URL,
@@ -35,7 +44,7 @@ const MAX_LOGIN_FAILURES = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
 
 @Injectable()
-export class AccountService extends BaseService<AccountItem> {
+export class AccountService extends BaseService<AccountItem> implements OnApplicationBootstrap {
   private readonly logger = new Logger(AccountService.name);
 
   constructor(
@@ -50,6 +59,46 @@ export class AccountService extends BaseService<AccountItem> {
     private readonly roleService: RoleService,
   ) {
     super(accountRepo);
+  }
+
+  async onApplicationBootstrap() {
+    const index = this.sessionPermissionService.accountAccess;
+    if (!index) return;
+    let lastId = 0;
+    for (;;) {
+      const accounts = await this.findAll({
+        select: { id: true, isEnabled: true, deletedAt: true },
+        where: { id: MoreThan(lastId) },
+        withDeleted: true,
+        order: { id: 'ASC' },
+        take: ACCOUNT_ACCESS_BATCH_SIZE,
+      });
+      await index.publish(accounts);
+      if (accounts.length < ACCOUNT_ACCESS_BATCH_SIZE) break;
+      lastId = accounts[accounts.length - 1].id;
+    }
+  }
+
+  override async create(data: DeepPartial<AccountItem>) {
+    const saved = await super.create(data);
+    await this.sessionPermissionService.accountAccess?.publish([saved]);
+    return saved;
+  }
+
+  override async update(id: number, data: DeepPartial<AccountItem>) {
+    const index = this.sessionPermissionService.accountAccess;
+    // 收回访问权先于禁用，恢复访问权晚于启用。失败时优先保持关闭。
+    if (data.isEnabled === false || data.deletedAt) {
+      await index?.publish([{ id, isEnabled: false }]);
+    }
+    const saved = await super.update(id, data);
+    if (saved && data.isEnabled === true) await index?.publish([saved]);
+    return saved;
+  }
+
+  override async delete(id: number) {
+    await this.sessionPermissionService.accountAccess?.publish([{ id, isEnabled: false }]);
+    await super.delete(id);
   }
 
   async getOverview() {

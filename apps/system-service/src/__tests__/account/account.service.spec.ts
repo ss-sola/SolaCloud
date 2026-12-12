@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, MoreThan, Repository } from 'typeorm';
+import type { AccountAccessIndex } from '@solacloud/account-access';
+import { ACCOUNT_ACCESS_BATCH_SIZE } from '@/modules/account/account.constants';
 import { AccountItem } from '@/modules/account/entity/account.entity';
 import { AccountRoleItem } from '@/modules/account/entity/account-role.entity';
 import { AccountService } from '@/modules/account/service/account.service';
@@ -221,7 +223,11 @@ function createService() {
     },
   } as unknown as AccountRoleService;
 
+  const accountAccess = {
+    publish: vi.fn<AccountAccessIndex['publish']>().mockResolvedValue(undefined),
+  };
   const sessionPermissionService = {
+    accountAccess,
     addAccountToRoleIndex: vi.fn(),
     maintainRoleAccountIndex: vi.fn(),
     updateAccountPermissions: vi.fn(),
@@ -263,6 +269,7 @@ function createService() {
   } as unknown as RoleService;
 
   return {
+    accountAccess,
     service: new AccountService(
       dataSource.getRepository(AccountItem) as Repository<AccountItem>,
       dataSource,
@@ -381,6 +388,63 @@ describe('AccountService', () => {
 
   beforeEach(() => {
     context = createService();
+  });
+
+  it('启动时按主键分批同步启停状态，包含已删除账号并排除凭据', async () => {
+    const { service, accountAccess } = context;
+    const initial = Array.from({ length: ACCOUNT_ACCESS_BATCH_SIZE }, (_, i) =>
+      Object.assign(new AccountItem(), { id: i + 1, isEnabled: true }),
+    );
+    const last = [
+      Object.assign(new AccountItem(), {
+        id: initial.length + 8,
+        isEnabled: true,
+        deletedAt: new Date(),
+      }),
+    ];
+    const load = vi
+      .spyOn(service, 'findAll')
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(last);
+    await service.onApplicationBootstrap();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load.mock.calls[0][0]).toEqual({
+      select: { id: true, isEnabled: true, deletedAt: true },
+      where: { id: MoreThan(0) },
+      withDeleted: true,
+      order: { id: 'ASC' },
+      take: ACCOUNT_ACCESS_BATCH_SIZE,
+    });
+    expect(load.mock.calls[1][0]?.where).toEqual({ id: MoreThan(initial.length) });
+    expect(accountAccess.publish.mock.calls).toEqual([[initial], [last]]);
+  });
+
+  it('先收回访问再禁用或移除，新增和重新启用在写库后发布', async () => {
+    const { service, accountAccess, stores } = context;
+    const history: [number, boolean, boolean | undefined][] = [];
+    accountAccess.publish.mockImplementation(async ([{ id, isEnabled }]) => {
+      history.push([id, isEnabled, stores.accountItems.get(id)?.isEnabled]);
+    });
+    const account = await service.create({ accountName: 'writer', isEnabled: true });
+    await service.update(account.id, { isEnabled: false });
+    await service.update(account.id, { isEnabled: true });
+    await service.delete(account.id);
+    expect(history).toEqual([
+      [account.id, true, true],
+      [account.id, false, true],
+      [account.id, true, true],
+      [account.id, false, true],
+    ]);
+    expect(stores.accountItems.has(account.id)).toBe(false);
+  });
+
+  it('无法撤回状态时不会向调用方报告禁用或删除成功', async () => {
+    const { service, accountAccess, stores } = context;
+    const row = await service.create({ accountName: 'writer', isEnabled: true });
+    accountAccess.publish.mockRejectedValue(new Error('状态存储不可用'));
+    await expect(service.update(row.id, { isEnabled: false })).rejects.toThrow('状态存储不可用');
+    await expect(service.delete(row.id)).rejects.toThrow('状态存储不可用');
+    expect(stores.accountItems.get(row.id)?.isEnabled).toBe(true);
   });
 
   it('should return enabled account options with minimal fields', async () => {

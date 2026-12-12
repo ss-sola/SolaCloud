@@ -7,6 +7,12 @@ local.file_match "trace" {
       instance = coalesce(sys.env("TRACE_LOG_GATEWAY_INSTANCE"), "gateway-service"),
     },
     {
+      __path__ = "/trace-logs/creation-service/**/*-trace.log",
+      job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
+      service = "creation-service",
+      instance = coalesce(sys.env("TRACE_LOG_CREATION_INSTANCE"), "creation-service"),
+    },
+    {
       __path__ = "/trace-logs/system-service/**/*-trace.log",
       job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
       service = "system-service",

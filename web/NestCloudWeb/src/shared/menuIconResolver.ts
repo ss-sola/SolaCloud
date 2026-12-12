@@ -1,4 +1,5 @@
 const menuIconManifest: Record<string, string> = {
+  creation: '/assert/svg/system/creation.svg',
   'system-management': '/assert/svg/system/system-management.svg',
   'system-resource-group': '/assert/svg/resource/system-resource-group.svg',
   'dictionary-namespace': '/assert/svg/resource/dictionary-namespace.svg',

@@ -20,6 +20,8 @@ export class RuntimePermissionController {
       return ResponseUtil.success(undefined);
     }
     const runtime = await this.runtimePermissionService.getRuntimeByAccountId(accountId);
+    // 首次安装新菜单或更改权限后，与本次返回的菜单权限保持一致。
+    if (req.session?.account) req.session.account.permissionCodes = runtime.permissionCodes;
     return ResponseUtil.success({
       account: runtime.account,
       roleCodes: runtime.roleCodes,

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { INestApplication } from '@nestjs/common';
+import { ContextService } from '@nest-cloud/sdk';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -47,7 +48,7 @@ describe('RuntimePermissionController (e2e)', () => {
       .compile();
 
     app = moduleFixture.createNestApplication();
-    app.use((req, _res, next) => {
+    app.use((req, res, next) => {
       req.currentAccount = {
         id: 7,
         accountName: 'auditor',
@@ -62,7 +63,7 @@ describe('RuntimePermissionController (e2e)', () => {
           loginAt: '2026-05-29T08:00:00.000Z',
         },
       };
-      next();
+      ContextService.setStore({ req, res }, next);
     });
     await app.init();
   });

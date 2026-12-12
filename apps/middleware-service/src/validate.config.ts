@@ -36,6 +36,11 @@ export class MiddlewareServiceConfig extends DatabaseConfig {
   @IsOptional()
   UploadRootDir?: string;
 
+  @IsString()
+  @IsNotEmpty()
+  @IsOptional()
+  CreationMediaRootDir?: string;
+
   @IsInt()
   @Min(1)
   @IsOptional()

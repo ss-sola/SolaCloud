@@ -163,3 +163,57 @@ INSERT INTO public.sys_dict_item (namespace, aggregate_key, dict_key, value, lab
 VALUES
   ('system', 'api_call_graph_probe', 'maxCallsPerRequest', '0', '每个请求最多记录的方法调用次数', '非负整数，0 表示不限制次数'),
   ('system', 'api_call_graph_probe', 'maxSnapshotValuesPerCall', '1000', '每次方法调用最多采集的快照值数量', '入参与出参共用此额度，非负整数，0 表示不限制值数量');
+
+-- 个人创作。前面的菜单、角色关系使用显式 ID。
+-- Initial seed data can use explicit IDs. Align identity sequences before inserting.
+
+DO $$
+DECLARE
+  table_name text;
+  identity_sequence regclass;
+  max_id bigint;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY[
+    'sys_permission', 'sys_menu_route', 'sys_menu_route_permission', 'sys_role_permission'
+  ]
+  LOOP
+    identity_sequence := pg_get_serial_sequence('public.' || table_name, 'id');
+    EXECUTE format('SELECT coalesce(max(id), 0) FROM public.%I', table_name) INTO max_id;
+    IF pg_sequence_last_value(identity_sequence) IS NULL
+      OR pg_sequence_last_value(identity_sequence) < max_id THEN
+      PERFORM setval(identity_sequence, greatest(max_id, 1), max_id > 0);
+    END IF;
+  END LOOP;
+END $$;
+
+-- 首次启用时只建立空白主页，不导入原型素材或账号登录名。
+INSERT INTO public.creation_profile (account_id, slug, nickname, bio)
+SELECT id, 'sola', 'Sola', '' FROM public.sys_account
+WHERE id = 1 AND is_enabled AND deleted_at IS NULL
+ON CONFLICT DO NOTHING;
+
+-- 初次安装仅授予系统管理员，重跑脚本不会恢复已撤销的角色授权。
+WITH installed AS (
+    INSERT INTO public.sys_permission (code, name, group_key, description)
+    VALUES
+        ('creation:menu', '我的创作入口', 'creation', '在侧边栏显示我的创作'),
+        ('creation:read', '查看自己的创作', 'creation', '读取个人主页、私密内容和草稿'),
+        ('creation:write', '编辑自己的创作', 'creation', '编辑资料、上传素材、保存和删除个人内容'),
+        ('creation:publish', '公开自己的创作', 'creation', '发布内容、更新公开版本或调整公开范围')
+    ON CONFLICT (code) DO NOTHING
+    RETURNING id
+)
+INSERT INTO public.sys_role_permission (role_id, permission_id)
+SELECT admin.id, installed.id FROM public.sys_role AS admin CROSS JOIN installed
+WHERE admin.code = 'system-admin' AND admin.deleted_at IS NULL
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+INSERT INTO public.sys_menu_route (code, name, route_name, parent_id, icon, sort, hide_header, route_root)
+VALUES ('creation-page', '我的创作', 'creation', null, 'creation', 5, true, 'system')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO public.sys_menu_route_permission (menu_route_id, permission_id)
+SELECT menu.id, permission.id FROM public.sys_menu_route AS menu CROSS JOIN public.sys_permission AS permission
+WHERE menu.code = 'creation-page' AND menu.deleted_at IS NULL
+    AND permission.code = 'creation:menu' AND permission.deleted_at IS NULL
+ON CONFLICT (menu_route_id, permission_id) DO NOTHING;

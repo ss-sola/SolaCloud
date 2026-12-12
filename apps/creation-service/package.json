@@ -1,0 +1,50 @@
+{
+  "name": "creation-service",
+  "version": "0.0.1",
+  "private": true,
+  "description": "个人主页、随记、文章、互动作品与素材访问授权",
+  "license": "UNLICENSED",
+  "author": "",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "nest build",
+    "format": "oxfmt --write \"src/**/*.ts\" \"src/__tests__/**/*.ts\"",
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:debug": "nest start --debug --watch",
+    "start:prod": "node dist/main",
+    "lint": "oxlint src",
+    "test": "vitest run --config ../../scripts/vitest.backend.unit.config.ts",
+    "test:watch": "vitest watch --config ../../scripts/vitest.backend.unit.config.ts",
+    "test:cov": "vitest run --coverage --config ../../scripts/vitest.backend.unit.config.ts",
+    "test:debug": "vitest run --inspectBrk --config ../../scripts/vitest.backend.unit.config.ts --no-file-parallelism",
+    "test:e2e": "vitest run --config ../../scripts/vitest.backend.e2e.config.ts"
+  },
+  "dependencies": {
+    "@nest-cloud/sdk": "file:../../../NestCloud-Sdk",
+    "@nestjs/common": "^12.6.0",
+    "@nestjs/core": "^12.6.0",
+    "@nestjs/platform-express": "^12.6.0",
+    "@nestjs/typeorm": "^12.0.3",
+    "@solacloud/account-access": "workspace:*",
+    "@solacloud/http-trace-log": "workspace:*",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.15.1",
+    "ioredis": "^6.0.0",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typeorm": "^1.1.3"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.0.15",
+    "@nestjs/testing": "^12.6.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.3.2",
+    "typescript": "~6.0.3"
+  }
+}

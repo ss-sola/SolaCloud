@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { GATEWAY_ROUTE_GROUPS, type GatewayRoute } from '../../constants/gateway-routes.constants';
+import {
+  CREATION_PREFIX,
+  LEGACY_CREATION_PREFIX,
+  GATEWAY_ROUTE_GROUPS,
+  type GatewayRoute,
+} from '../../constants/gateway-routes.constants';
 import { UPSTREAM } from '../../constants/gateway.constants';
 
 const RUNTIME_DICTIONARY_PATH = '/api/system/dictionaries/runtime';
@@ -33,9 +38,14 @@ export class GatewayRouteService {
     if (verb === 'GET' && /^\/api\/knowledge\/document\/[1-9]\d*$/.test(path)) {
       return { upstream: UPSTREAM.rag };
     }
-    const group = GATEWAY_ROUTE_GROUPS.find(({ prefix }) => path.startsWith(prefix));
-    if (group?.routes[verb]?.includes(path.slice(group.prefix.length))) {
-      return { upstream: group.upstream };
+    const canonical = path.startsWith(LEGACY_CREATION_PREFIX)
+      ? CREATION_PREFIX + path.slice(LEGACY_CREATION_PREFIX.length)
+      : path;
+    const group = GATEWAY_ROUTE_GROUPS.find(({ prefix }) => canonical.startsWith(prefix));
+    if (group?.routes[verb]?.includes(canonical.slice(group.prefix.length))) {
+      return canonical === path
+        ? { upstream: group.upstream }
+        : { upstream: group.upstream, upstreamPath: canonical };
     }
     return undefined;
   }

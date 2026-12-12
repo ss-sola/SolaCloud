@@ -48,6 +48,9 @@ export class GatewayConfig extends CommonConfig {
   GatewayRagUrl: string = GATEWAY_DEFAULTS.ragUrl;
 
   @IsUrl(httpUrl)
+  GatewayCreationUrl: string = GATEWAY_DEFAULTS.creationUrl;
+
+  @IsUrl(httpUrl)
   GatewayCallGraphUrl: string = GATEWAY_DEFAULTS.callGraphUrl;
 
   @Type(() => Number)
@@ -112,6 +115,9 @@ export class GatewayConfig extends CommonConfig {
     return {
       [UPSTREAM.system]: this.origin(getConfig<string>('GatewaySystemUrl')),
       [UPSTREAM.file]: this.origin(getConfig<string>('GatewayMiddlewareUrl')),
+      [UPSTREAM.creation]: this.origin(
+        getConfig<string>('GatewayCreationUrl', GATEWAY_DEFAULTS.creationUrl),
+      ),
       [UPSTREAM.callGraph]: this.origin(
         getConfig<string>('GatewayCallGraphUrl', GATEWAY_DEFAULTS.callGraphUrl),
       ),

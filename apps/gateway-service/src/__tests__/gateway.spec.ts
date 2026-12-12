@@ -30,7 +30,12 @@ async function listen(requestListener: RequestListener): Promise<string> {
 
 async function gateway(upstream: RequestListener): Promise<string> {
   const url = await listen(upstream);
-  for (const key of ['GatewaySystemUrl', 'GatewayMiddlewareUrl', 'GatewayRagUrl'])
+  for (const key of [
+    'GatewaySystemUrl',
+    'GatewayMiddlewareUrl',
+    'GatewayRagUrl',
+    'GatewayCreationUrl',
+  ])
     config.set(key, url);
   config.set('GatewayConnectTimeoutMs', 1_000);
   config.set('GatewayIdleTimeoutMs', 2_000);
@@ -59,6 +64,50 @@ afterEach(async () => {
 });
 
 describe('gateway HTTP transport', () => {
+  it('exposes page and transfer operations but keeps both media authorization RPCs internal', () => {
+    const routes = new GatewayRouteService();
+    for (const [method, operation] of [
+      ['GET', 'list'],
+      ['GET', 'edit'],
+      ['GET', 'public/feed'],
+      ['GET', 'public/item'],
+      ['POST', 'open'],
+      ['POST', 'draft'],
+      ['POST', 'release'],
+      ['PUT', 'profile'],
+      ['PUT', 'visibility'],
+      ['DELETE', 'draft'],
+      ['DELETE', 'item'],
+    ]) {
+      const canonical = '/api/creation/' + operation;
+      expect(routes.find(method, canonical, '')).toEqual({ upstream: UPSTREAM.creation });
+      expect(routes.find(method, '/api/system/creation/' + operation, '')).toEqual({
+        upstream: UPSTREAM.creation,
+        upstreamPath: canonical,
+      });
+    }
+    expect(routes.find('GET', '/api/creation/public/media', '')).toBeUndefined();
+    expect(routes.find('HEAD', '/api/file/creation/public', '')).toEqual({
+      upstream: UPSTREAM.file,
+    });
+    expect(routes.find('GET', '/api/system/creation/public/media', '')).toBeUndefined();
+    expect(routes.find('POST', '/api/file/creation/lookup', '')).toBeUndefined();
+    expect(routes.find('GET', '/api/file/creation', '')).toBeUndefined();
+    expect(routes.find('POST', '/api/system/creation/public/item', '')).toBeUndefined();
+  });
+
+  it('keeps the query and verb when forwarding old and new creation URLs', async () => {
+    const origin = await gateway((request, response) =>
+      response.end(request.method + ' ' + request.url),
+    );
+    const query = '?slug=sola&keyword=green%20tea';
+    for (const prefix of ['/api/creation/', '/api/system/creation/']) {
+      const result = await fetch(origin + prefix + 'public/feed' + query);
+      expect(await result.text()).toBe('GET /api/creation/public/feed' + query);
+      expect((await fetch(origin + prefix + 'public/media')).status).toBe(404);
+    }
+  });
+
   it('preserves the original URL, multipart bytes, status, and distinct cookies', async () => {
     const body =
       '--test\r\nContent-Disposition: form-data; name="file"; filename="x.txt"\r\n\r\nabc\r\n--test--\r\n';
@@ -224,7 +273,12 @@ describe('gateway upstream discovery', () => {
     config.set('GatewayUpstreamMode', 'registry');
     config.set('GatewayRegistrySnapshotMs', 45_000);
     config.set('GatewayRegistryLeaseMs', GATEWAY_DEFAULTS.leaseMs);
-    for (const key of ['GatewaySystemUrl', 'GatewayMiddlewareUrl', 'GatewayRagUrl']) {
+    for (const key of [
+      'GatewaySystemUrl',
+      'GatewayMiddlewareUrl',
+      'GatewayRagUrl',
+      'GatewayCreationUrl',
+    ]) {
       config.set(key, 'http://127.0.0.1:3100');
     }
     const now = 300_000;

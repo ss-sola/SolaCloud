@@ -149,7 +149,9 @@ export class GatewayProxyService {
       target.address,
       {
         method: request.method,
-        path: request.originalUrl,
+        path: route.upstreamPath
+          ? route.upstreamPath + request.originalUrl.slice(path.length)
+          : request.originalUrl,
         headers: { ...GatewayHeadersUtil.request(request, this.trustedProxyIps), ...trace.headers },
       },
       (upstream) => {

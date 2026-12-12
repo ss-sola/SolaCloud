@@ -5,6 +5,7 @@ import {
   SHARED_AUTH_SESSION_KEY_PREFIX,
   SHARED_AUTH_SESSION_TTL_MS,
 } from '@nest-cloud/sdk';
+import { AccountAccessIndex } from '@solacloud/account-access';
 import { forwardRef, Injectable, Logger, Inject } from '@nestjs/common';
 import { In } from 'typeorm';
 import { buildRoleAccountsKey } from '../../../constants/session-permission.constants';
@@ -17,6 +18,8 @@ import { RoleService } from '../../role/service/role.service';
 export class SessionPermissionService {
   private readonly logger = new Logger(SessionPermissionService.name);
   private readonly sessionStore: RedisSessionStore | null;
+  /** 提供给共享登录域的最小账号状态，不携带登录名、角色和会话。 */
+  readonly accountAccess?: AccountAccessIndex;
 
   constructor(
     private readonly accountRoleService: AccountRoleService,
@@ -32,6 +35,7 @@ export class SessionPermissionService {
         keyPrefix: getConfig<string>(ConfigKeys.SessionKeyPrefix, SHARED_AUTH_SESSION_KEY_PREFIX),
         ttlMs: getConfig<number>(ConfigKeys.SessionTtlMs, SHARED_AUTH_SESSION_TTL_MS),
       });
+      this.accountAccess = new AccountAccessIndex(this.sessionStore);
     } else {
       this.sessionStore = null;
     }

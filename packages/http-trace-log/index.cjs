@@ -15,6 +15,8 @@ const secretValue =
 const dataType = /^(?:multipart\/|application\/octet-stream\b|text\/event-stream\b)/i;
 const jsonType = /^(?:application\/(?:[\w.-]+\+)?json)(?:;|$)/i;
 const streamRoute = /\/(?:file\/upload(?:\/[^/?]+)?|chat\/send)\/?$/i;
+// 创作正文、私密素材标识和搜索词只对作者可见，链路日志仅保留传输信息。
+const creationRoute = /\/(?:(?:system|file)\/)?creation(?:\/|$)/i;
 const traceQueryRoute = /\/system\/trace-logs(?:\/(?:detail|errors))?\/?$/i;
 const dictionaryItemRoute = /\/system\/dictionaries\/item\/?$/i;
 
@@ -155,8 +157,11 @@ class HttpTraceLog {
       const startedAtMs = Date.now();
       const startedAt = performance.now();
       const path = (request.originalUrl ?? '').split('?', 1)[0];
+      const privateContent = creationRoute.test(path);
       const skipBody =
-        streamRoute.test(path) || dataType.test(request.headers?.['content-type'] ?? '');
+        privateContent ||
+        streamRoute.test(path) ||
+        dataType.test(request.headers?.['content-type'] ?? '');
       const skipResponse = skipBody || traceQueryRoute.test(path);
       let responseBody;
       if (!skipResponse && typeof response.json === 'function') {
@@ -195,7 +200,7 @@ class HttpTraceLog {
             httpDetails: {
               requestHeaders: HttpTraceLog.headers(request.headers ?? {}),
               params: section(request.params),
-              query: section(request.query),
+              query: privateContent ? { state: 'skipped' } : section(request.query),
               requestBody: streamed
                 ? { state: 'skipped' }
                 : jsonType.test(request.headers?.['content-type'] ?? '')

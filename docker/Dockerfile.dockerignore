@@ -12,6 +12,9 @@
 !SolaCloud/apps/*/nest-cli.json
 !SolaCloud/apps/*/src/**
 !SolaCloud/apps/*/runtime/**
+!SolaCloud/packages/account-access/package.json
+!SolaCloud/packages/account-access/*.cjs
+!SolaCloud/packages/account-access/*.cts
 !SolaCloud/packages/http-trace-log/package.json
 !SolaCloud/packages/http-trace-log/*.cjs
 !SolaCloud/packages/http-trace-log/*.cts

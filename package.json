@@ -7,6 +7,7 @@
     "start:call-graph": "pnpm --dir ./apps/call-graph-service start:dev",
     "test:call-graph": "pnpm --dir ./apps/call-graph-service test",
     "start:gateway": "pnpm --dir ./apps/gateway-service start:dev",
+    "start:creation": "pnpm --dir ./apps/creation-service start:dev",
     "start:system": "pnpm --dir ./apps/system-service start:dev",
     "start:middleware": "pnpm --dir ./apps/middleware-service start:dev",
     "start:rag": "pnpm --dir ./apps/rag-service start:dev",

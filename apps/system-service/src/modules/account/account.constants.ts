@@ -7,6 +7,9 @@ export const ACCOUNT_AVATAR_UPLOAD_BUSINESS_TYPE = 'account-avatar';
 export const ACCOUNT_AVATAR_UPLOAD_SCENE = 'account';
 export const ACCOUNT_AVATAR_UPLOAD_URL = 'http://localhost:3300/api/file/upload';
 
+/** 启动时按主键分批恢复登录域内的账号启停标记。 */
+export const ACCOUNT_ACCESS_BATCH_SIZE = 500;
+
 export const ACCOUNT_CAPABILITIES = [
   'item-crud',
   'login-session',
