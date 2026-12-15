@@ -57,6 +57,9 @@ export const SYSTEM_ROUTES: RouteGroup = {
     'trace-logs',
     'trace-logs/detail',
     'trace-logs/errors',
+    'trace-logs/sources',
+    'trace-logs/ranking',
+    'trace-logs/slow',
   ],
   POST: [
     'auth/login',

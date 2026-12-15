@@ -1,13 +1,14 @@
+import { useTraceSource } from '../api/fileTraceSource';
 import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
-import { TraceLogApi, type TraceDateRange } from '../api/traceLogApi';
+import { type TraceLogScope } from '../api/traceLogApi';
 import { parseLog } from '../utils/traceLogPresentation';
 import styles from './TraceLogDetails.module.css';
 
 interface TraceLogDetailProps {
   traceId: string;
   entryId: string;
-  range?: TraceDateRange;
+  range?: TraceLogScope;
 }
 
 export function TraceLogDetails({ traceId, entryId, range }: TraceLogDetailProps) {
@@ -30,9 +31,10 @@ export function TraceLogDetails({ traceId, entryId, range }: TraceLogDetailProps
 
 export function TraceLogContent({ traceId, entryId, range }: TraceLogDetailProps) {
   const [rawOpen, setRawOpen] = useState(false);
+  const { api, sourceId } = useTraceSource();
   const detail = useQuery({
-    queryKey: ['trace-log-detail', traceId, entryId, range],
-    queryFn: ({ signal }) => TraceLogApi.detail(traceId, entryId, { signal, range }),
+    queryKey: ['trace-log-detail', sourceId, traceId, entryId, range],
+    queryFn: ({ signal }) => api.detail(traceId, entryId, { signal, range }),
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -97,12 +99,8 @@ export function TraceLogContent({ traceId, entryId, range }: TraceLogDetailProps
   );
 }
 
-function formatRawMessage(
-  message: string,
-  { content, context, fields }: ReturnType<typeof parseLog>,
-) {
-  if (!fields) return message;
-  return message.replace(content, () => (context ? '\n' : '') + JSON.stringify(fields, null, 2));
+function formatRawMessage(message: string, { fields }: ReturnType<typeof parseLog>) {
+  return fields ? JSON.stringify(fields, null, 2) : message;
 }
 
 type Sections = NonNullable<NonNullable<ReturnType<typeof parseLog>['fields']>['httpDetails']>;

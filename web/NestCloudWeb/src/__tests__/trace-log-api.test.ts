@@ -17,9 +17,10 @@ function row(entryId: string, timestampNs: string): TraceLogEntry {
 }
 
 describe('trace log structure pagination', () => {
-  it('applies the same inclusive local date range to errors, every trace page, and log details', async () => {
-    const range = { startDate: '2026-11-20', endDate: '2026-11-21' };
+  it('applies the same source and inclusive date range to errors, every page, and details', async () => {
+    const range = { startDate: '2026-11-20', endDate: '2026-11-21', job: 'wzj-local' };
     const window = {
+      job: range.job,
       startAtMs: new Date(2026, 10, 20).getTime(),
       endAtMs: new Date(2026, 10, 22).getTime(),
     };

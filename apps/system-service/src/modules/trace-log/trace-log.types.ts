@@ -33,7 +33,11 @@ export interface TraceLogTimeRange {
   endAtMs?: number;
 }
 
-export interface TraceLogErrorFilters extends TraceLogTimeRange {
+export interface TraceLogScope extends TraceLogTimeRange {
+  job?: string;
+}
+
+export interface TraceLogErrorFilters extends TraceLogScope {
   service?: string;
   kind?: TraceLogErrorSummary['kind'];
   status?: number;
@@ -68,4 +72,9 @@ export interface LokiStream {
     level?: string;
   };
   values: [timestampNs: string, message: string, metadata?: { level?: string }][];
+}
+
+export interface TraceMetric {
+  metric: { service: string; verb: string; endpoint: string };
+  value: [number, string];
 }

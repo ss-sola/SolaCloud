@@ -37,11 +37,13 @@ function buildMenuTree(routes: RuntimeMenuRoute[]): MenuNode[] {
     .filter((item) => item.isEnabled !== false)
     .map((item) => ({
       id: String(item.id),
-      label: item.name,
+      label: item.routeName === 'trace-log' && item.name === '集中日志查询' ? '集中日志' : item.name,
       path: RouteRegistry.resolvePath(item),
       children: buildMenuTree(item.children ?? []),
       isGroup: RouteRegistry.isGroup(item),
-      iconUrl: resolveMenuIconUrl(item.icon),
+      iconUrl: resolveMenuIconUrl(
+        item.routeName === 'trace-log' && item.icon === 'operation-log' ? 'trace-log' : item.icon,
+      ),
     }));
 }
 

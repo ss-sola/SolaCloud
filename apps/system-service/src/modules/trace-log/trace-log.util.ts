@@ -21,11 +21,7 @@ export class TraceLogUtil {
           service: stream.service ?? '',
           instance: stream.instance ?? '',
           instanceAddress: TraceLogUtil.resolveAddress(stream),
-          level:
-            metadata?.level ??
-            stream.level ??
-            /^\[[^\r\n\]]+\]\s+([A-Z]+)\s/.exec(message)?.[1] ??
-            null,
+          level: metadata?.level ?? stream.level ?? null,
           message,
         })),
       )
@@ -53,10 +49,8 @@ export class TraceLogUtil {
           TraceLogUtil.digest(entry.message),
         ]),
       ).toString('base64url');
-      const level = entry.level ?? /^\[[^\r\n\]]+\]\s+([A-Z]+)\s/.exec(message)?.[1] ?? null;
-      // The detail endpoint still verifies the digest against the original preview.
-      const method = /^\[[^\]]+\] [A-Z]+ +\[traceId=[^\]]+\] \[TraceMethod\] /.test(message);
-      const detail = (method ? /,"methodDetails":\{/ : /,"httpDetails":\{/).exec(message);
+      const level = entry.level ?? 'INFO';
+      const detail = /,"(?:methodDetails|httpDetails)":\{/.exec(message);
       return {
         ...entry,
         message: detail ? message.slice(0, detail.index) + '}' : message,

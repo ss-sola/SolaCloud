@@ -26,15 +26,14 @@ function recordedSteps(calls: RecordedCall[]) {
     instance: 'local',
     instanceAddress: null,
     level: 'INFO',
-    message:
-      '[time] INFO [TraceMethod] ' +
-      JSON.stringify({
-        kind: 'method',
-        name: 'FileService.load',
-        startedAtMs: missingStart ? undefined : originMs + at,
-        durationMs: duration,
-        outcome: failed ? 'failed' : 'succeeded',
-      }),
+    message: JSON.stringify({
+      schemaVersion: 1,
+      kind: 'method',
+      name: 'FileService.load',
+      startedAtMs: missingStart ? undefined : originMs + at,
+      durationMs: duration,
+      outcome: failed ? 'failed' : 'succeeded',
+    }),
   }));
   const nodes = new Map(buildTraceCallTree(entries).map((node) => [node.row.entry.entryId, node]));
   return calls.map(({ number, visualId, edgeId }) => ({

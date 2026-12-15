@@ -54,7 +54,7 @@ WHERE admin.code = 'system-admin' AND admin.deleted_at IS NULL
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
 INSERT INTO public.sys_menu_route (code, name, route_name, parent_id, icon, sort, route_root)
-SELECT 'trace-log-page', '集中日志查询', 'trace-log', id, 'operation-log', 3, 'system'
+SELECT 'trace-log-page', '集中日志', 'trace-log', id, 'trace-log', 3, 'system'
 FROM public.sys_menu_route
 WHERE code = 'system-observe-group' AND deleted_at IS NULL
 ON CONFLICT (code) DO NOTHING;
@@ -66,5 +66,10 @@ CROSS JOIN public.sys_permission AS permission
 WHERE menu.code = 'trace-log-page' AND menu.deleted_at IS NULL
   AND permission.code = 'system:trace-log:query' AND permission.deleted_at IS NULL
 ON CONFLICT (menu_route_id, permission_id) DO NOTHING;
+
+UPDATE public.sys_menu_route
+SET name = '集中日志', icon = 'trace-log', updated_at = NOW()
+WHERE code = 'trace-log-page' AND deleted_at IS NULL
+  AND name IN ('集中日志查询', '集中日志') AND icon = 'operation-log';
 
 COMMIT;

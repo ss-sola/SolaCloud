@@ -14,7 +14,13 @@ const service = {
   instance: 'system-3201',
   instanceAddress: '127.0.0.1:3201',
   level: 'INFO',
-  message: '[time] INFO [SystemRequestLog] ' + JSON.stringify(response),
+  message: JSON.stringify({
+    schemaVersion: 1,
+    kind: 'http',
+    spanId: '2'.repeat(16),
+    parentSpanId: '1'.repeat(16),
+    ...response,
+  }),
 };
 const cachedEdge = layoutTraceCallTree(
   buildTraceCallTree([
@@ -25,13 +31,15 @@ const cachedEdge = layoutTraceCallTree(
       service: 'gateway-service',
       instance: 'gateway-3100',
       instanceAddress: '127.0.0.1:3100',
-      message:
-        '[time] INFO [GatewayProxyService] ' +
-        JSON.stringify({
-          ...response,
-          service: service.service,
-          instance: service.instance,
-        }),
+      message: JSON.stringify({
+        schemaVersion: 1,
+        kind: 'http',
+        context: 'GatewayProxyService',
+        spanId: '1'.repeat(16),
+        ...response,
+        targetService: service.service,
+        targetInstance: service.instance,
+      }),
     },
     service,
   ]),

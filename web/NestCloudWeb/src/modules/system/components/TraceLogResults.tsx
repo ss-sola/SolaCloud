@@ -9,7 +9,7 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
-import type { TraceDateRange, TraceLogEntry } from '../api/traceLogApi';
+import type { TraceLogEntry, TraceLogScope } from '../api/traceLogApi';
 import {
   MAX_TRACE_ZOOM,
   MIN_TRACE_ZOOM,
@@ -71,7 +71,7 @@ function traceNodeTitle({ row: { entry, parsed } }: TraceCallNode) {
       .join(' · ');
   }
   const service =
-    context === 'RemoteClientBase' ? (fields?.service ?? entry.service) : entry.service;
+    context === 'RemoteClientBase' ? (fields?.targetService ?? entry.service) : entry.service;
   return [service, formatTraceRequest(fields)].filter(Boolean).join(' · ') || '调用记录';
 }
 
@@ -95,7 +95,7 @@ export function TraceLogResults({
   truncated,
 }: {
   traceId: string;
-  range?: TraceDateRange;
+  range?: TraceLogScope;
   entries: TraceLogEntry[];
   truncated: boolean;
 }) {
@@ -169,7 +169,7 @@ function CallDiagram({
   toggleExpanded,
 }: {
   traceId: string;
-  range?: TraceDateRange;
+  range?: TraceLogScope;
   roots: TraceCallNode[];
   selectedId?: string;
   onSelect: (id: string, number: number) => void;
@@ -536,7 +536,7 @@ function CallDetailDialog({
   onClose,
 }: {
   traceId: string;
-  range?: TraceDateRange;
+  range?: TraceLogScope;
   node: TraceCallNode;
   number: number;
   onClose: () => void;
@@ -754,7 +754,7 @@ const FlowNode = memo(function FlowNode({
   const cornerRadius = compact ? (kind === 'rpc' ? 18 : action ? 8 : 9) : 4;
   const nameBoundary = methodName?.lastIndexOf('.') ?? -1;
   const actionName =
-    queueEvent?.name ?? methodName?.slice(nameBoundary + 1) ?? fields?.service ?? request;
+    queueEvent?.name ?? methodName?.slice(nameBoundary + 1) ?? fields?.targetService ?? request;
   const actionIcon = queueEvent ? queuePhaseLabels[queueEvent.phase] : kind === 'rpc' ? 'RPC' : 'ƒ';
   const actionContext =
     queueEvent?.queue ??

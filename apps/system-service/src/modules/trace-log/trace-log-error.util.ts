@@ -13,15 +13,6 @@ import type {
 } from './trace-log.types';
 import { TraceLogUtil } from './trace-log.util';
 
-const TRACE_PREFIX =
-  /^\[[^\]\r\n]+\]\s+([A-Z]+)\s+\[traceId=([a-f0-9]{32})(?: spanId=[a-f0-9]{16})?\]\s*(?:\[([^\]\r\n]+)\]\s*)?/i;
-const HTTP_LOGGERS = new Set([
-  'GatewayProxyService',
-  'SystemRequestLog',
-  'ServiceRequestLog',
-  'HttpAccess',
-  'GlobalExceptionFilter',
-]);
 const METHOD_NAME = /^[\p{L}_$][\p{L}\p{N}_$.]*$/u;
 const HTTP_METHOD = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE)$/;
 const ROUTE_PATH = /^\/(?!\/)[a-z\d_./:{}*+~-]*$/i;
@@ -31,10 +22,10 @@ export class TraceLogErrorUtil {
     streams: LokiStream[],
     { service, kind, status }: TraceLogErrorFilters,
   ): TraceLogErrorResult {
-    const candidates = TraceLogUtil.toEntries(
+    const candidates = TraceLogUtil.toPreviews(
       streams.map((stream) => ({
         ...stream,
-        values: stream.values.filter(([timestampNs]) => TRACE_TIMESTAMP_PATTERN.test(timestampNs)),
+        values: stream.values.filter(([time]) => TRACE_TIMESTAMP_PATTERN.test(time)),
       })),
     ).reverse();
     const summaries = new Map<string, TraceLogErrorSummary>();
@@ -58,65 +49,54 @@ export class TraceLogErrorUtil {
   }
 
   private static classify(entry: TraceLogEntry): TraceLogErrorSummary | undefined {
-    const prefix = TRACE_PREFIX.exec(entry.message);
-    if (!prefix || !TRACE_ID_PATTERN.test(prefix[2])) return;
-    const [header, level, traceId, logger] = prefix;
-    const base = {
-      traceId: traceId.toLowerCase(),
-      timestampNs: entry.timestampNs,
-      service: TRACE_LOG_SERVICE_PATTERN.test(entry.service) ? entry.service : '',
-    };
-    if (
-      logger === 'TraceMethod' ||
-      logger === 'RemoteClientBase' ||
-      logger === 'BullMQTrace' ||
-      HTTP_LOGGERS.has(logger)
-    ) {
-      const summary = this.structuredFailure(logger, entry.message.slice(header.length));
-      if (summary) return { ...base, ...summary };
-    }
-    if (level.toUpperCase() === 'ERROR' || entry.level?.toUpperCase() === 'ERROR') {
-      return { ...base, kind: 'log' };
+    try {
+      const fields = JSON.parse(entry.message) as Record<string, unknown>;
+      const { traceId, kind, outcome, method, name, status } = fields;
+      if (
+        fields.schemaVersion !== 1 ||
+        typeof traceId !== 'string' ||
+        !TRACE_ID_PATTERN.test(traceId) ||
+        (outcome !== 'failed' && !this.errorStatus(status))
+      )
+        return;
+      const summary: TraceLogErrorSummary = {
+        traceId: traceId.toLowerCase(),
+        timestampNs: entry.timestampNs,
+        service: TRACE_LOG_SERVICE_PATTERN.test(entry.service) ? entry.service : '',
+        kind: 'log',
+      };
+      if (kind === 'method') {
+        summary.kind = 'method';
+        summary.operation = this.methodOperation(name);
+      }
+      if (kind === 'http' || kind === 'rpc') {
+        summary.kind = kind;
+        const path =
+          typeof method === 'string' && typeof name === 'string'
+            ? name.startsWith(method + ' ')
+              ? name.slice(method.length + 1)
+              : name
+            : undefined;
+        summary.operation =
+          kind === 'rpc' && !method
+            ? this.methodOperation(name)
+            : this.httpOperation({ method, path });
+        if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status < 600)
+          summary.status = status;
+      }
+      return summary;
+    } catch {
+      return;
     }
   }
 
-  private static structuredFailure(
-    logger: string,
-    payload: string,
-  ): Pick<TraceLogErrorSummary, 'kind' | 'operation' | 'status'> | undefined {
-    const line = payload.split(/\r?\n/, 1)[0];
-    if (!line.startsWith('{')) return;
-    // The producer appends its bodies last. Parse only the summary, including when Loki clipped a body.
-    const bodyIndex = line.indexOf(
-      logger === 'TraceMethod' ? ',"methodDetails":{' : ',"httpDetails":{',
-    );
-    try {
-      const fields = JSON.parse(bodyIndex < 0 ? line : line.slice(0, bodyIndex) + '}') as Record<
-        string,
-        unknown
-      >;
-      const status = this.errorStatus(fields.status);
-      if (logger === 'BullMQTrace') {
-        if (fields.kind === 'queue' && fields.outcome === 'failed') return { kind: 'log' };
-        return;
-      }
-      if (logger === 'TraceMethod') {
-        if (fields.kind !== 'method' || fields.outcome !== 'failed') return;
-        const operation =
-          typeof fields.name === 'string' &&
-          fields.name.length <= TRACE_LOG_ERRORS.operationLength &&
-          METHOD_NAME.test(fields.name)
-            ? fields.name
-            : undefined;
-        return { kind: 'method', operation };
-      }
-      const rpc = logger === 'RemoteClientBase';
-      if (!status && !(rpc && (fields.outcome === 'failed' || fields.message === '远程调用失败')))
-        return;
-      return { kind: rpc ? 'rpc' : 'http', operation: this.httpOperation(fields), status };
-    } catch {
-      // An incomplete or malformed candidate can still be an ordinary ERROR line.
-    }
+  private static methodOperation(name: unknown): string | undefined {
+    if (
+      typeof name === 'string' &&
+      name.length <= TRACE_LOG_ERRORS.operationLength &&
+      METHOD_NAME.test(name)
+    )
+      return name;
   }
 
   private static errorStatus(value: unknown): number | undefined {

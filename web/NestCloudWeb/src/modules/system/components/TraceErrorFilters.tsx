@@ -1,19 +1,19 @@
 import { useId, useState, type FormEvent } from 'react';
-import type { TraceDateRange, TraceErrorFiltersValue } from '../api/traceLogApi';
+import type { TraceErrorFiltersValue, TraceLogScope } from '../api/traceLogApi';
 import { TraceDateRangePicker } from './TraceDateRangePicker';
 import styles from './TraceErrorFilters.module.css';
 
 const TRACE_ID_PATTERN = /^[a-f0-9]{32}$/i;
 const ZERO_TRACE_ID = '0'.repeat(32);
 
-function localToday() {
+export function localToday() {
   const now = new Date();
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map((part) => String(part).padStart(2, '0'))
     .join('-');
 }
 
-function dateRangeError(startDate: string, endDate: string, today: string) {
+export function dateRangeError(startDate: string, endDate: string, today: string) {
   if (!startDate && !endDate) return '';
   if (!startDate || !endDate) return '请选择开始日期和结束日期。';
   if (startDate > endDate) return '开始日期不能晚于结束日期。';
@@ -32,19 +32,22 @@ const kindOptions: Record<ErrorKind, string> = {
 
 interface TraceErrorFiltersProps {
   filters: TraceErrorFiltersValue;
+  jobs?: string[];
   onApply: (filters: TraceErrorFiltersValue) => void;
-  onOpenTrace: (traceId: string, range: TraceDateRange) => void;
+  onOpenTrace: (traceId: string, range: TraceLogScope) => void;
   disabled?: boolean;
 }
 
 export function TraceErrorFilters({
   filters,
+  jobs,
   onApply,
   onOpenTrace,
   disabled,
 }: TraceErrorFiltersProps) {
   const formId = useId();
   const [search, setSearch] = useState(filters.service ?? '');
+  const [job, setJob] = useState(filters.job ?? '');
   const [traceError, setTraceError] = useState('');
   const [kind, setKind] = useState<ErrorKind | ''>(filters.kind ?? '');
   const [status, setStatus] = useState(filters.status?.toString() ?? '');
@@ -60,7 +63,8 @@ export function TraceErrorFilters({
     const rangeError = dateRangeError(startDate, endDate, localToday());
     setDateError(rangeError);
     if (rangeError) return;
-    const range: TraceDateRange = startDate && endDate ? { startDate, endDate } : {};
+    const range: TraceLogScope = startDate && endDate ? { startDate, endDate } : {};
+    if (job) range.job = job;
     if (hasTraceIdShape) {
       if (searchValue === ZERO_TRACE_ID) {
         setTraceError('请输入非全零的 traceId。');
@@ -78,6 +82,7 @@ export function TraceErrorFilters({
 
   function reset() {
     setSearch('');
+    setJob('');
     setTraceError('');
     setKind('');
     setStatus('');
@@ -90,6 +95,23 @@ export function TraceErrorFilters({
   return (
     <form className={styles.form} aria-label="错误链路筛选" onSubmit={apply}>
       <fieldset className={styles.fields} disabled={disabled}>
+        {jobs && jobs.length > 1 ? (
+          <div className={styles.field}>
+            <label htmlFor={`${formId}-job`}>日志来源</label>
+            <select
+              id={`${formId}-job`}
+              className="form-select form-select-sm"
+              value={job}
+              onChange={(event) => setJob(event.target.value)}
+            >
+              {jobs.map((source, index) => (
+                <option key={source} value={index === 0 ? '' : source}>
+                  {source}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         <div className={`${styles.field} ${styles.service}`}>
           <label htmlFor={`${formId}-search`}>服务名或 traceId</label>
           <input

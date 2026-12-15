@@ -1,3 +1,4 @@
+import { TraceRankingForm, SlowRequestsForm } from '../form/trace-ranking.form';
 import { ResponseUtil } from '@nest-cloud/sdk';
 import { Controller, Get, Header, Query, UseGuards } from '@nestjs/common';
 import { TraceLogDetailForm } from '../form/trace-log-detail.form';
@@ -13,10 +14,28 @@ export class TraceLogController {
 
   @Get()
   @Header('Cache-Control', 'no-store')
-  async query(@Query() { traceId, structureBeforeNs, startAtMs, endAtMs }: TraceLogQueryForm) {
+  async query(@Query() { traceId, structureBeforeNs, job, startAtMs, endAtMs }: TraceLogQueryForm) {
     return ResponseUtil.success(
-      await this.traceLogService.query(traceId, structureBeforeNs, { startAtMs, endAtMs }),
+      await this.traceLogService.query(traceId, structureBeforeNs, { job, startAtMs, endAtMs }),
     );
+  }
+
+  @Get('sources')
+  @Header('Cache-Control', 'no-store')
+  sources() {
+    return ResponseUtil.success(this.traceLogService.sources());
+  }
+
+  @Get('ranking')
+  @Header('Cache-Control', 'no-store')
+  async ranking(@Query() form: TraceRankingForm) {
+    return ResponseUtil.success(await this.traceLogService.ranking(form));
+  }
+
+  @Get('slow')
+  @Header('Cache-Control', 'no-store')
+  async slow(@Query() form: SlowRequestsForm) {
+    return ResponseUtil.success(await this.traceLogService.slow(form));
   }
 
   @Get('errors')
@@ -27,9 +46,9 @@ export class TraceLogController {
 
   @Get('detail')
   @Header('Cache-Control', 'no-store')
-  async detail(@Query() { traceId, entryId, startAtMs, endAtMs }: TraceLogDetailForm) {
+  async detail(@Query() { traceId, entryId, job, startAtMs, endAtMs }: TraceLogDetailForm) {
     return ResponseUtil.success(
-      await this.traceLogService.detail(traceId, entryId, { startAtMs, endAtMs }),
+      await this.traceLogService.detail(traceId, entryId, { job, startAtMs, endAtMs }),
     );
   }
 }
