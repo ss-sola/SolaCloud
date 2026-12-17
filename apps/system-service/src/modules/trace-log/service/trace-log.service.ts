@@ -1,8 +1,11 @@
+import type { TraceRankingForm, SlowRequestsForm } from '../form/trace-ranking.form';
+import type { TraceMetric } from '../trace-log.types';
 import { getConfig, ProjectException } from '@nest-cloud/sdk';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   TRACE_ID_PATTERN,
   TRACE_LOG_ERRORS,
+  TRACE_LOG_JOB_PATTERN,
   TRACE_LOG_QUERY,
   TRACE_TIMESTAMP_PATTERN,
 } from '../../../constants/trace-log.constants';
@@ -11,8 +14,8 @@ import type {
   LokiStream,
   TraceLogErrorFilters,
   TraceLogErrorResult,
-  TraceLogPreview,
   TraceLogResult,
+  TraceLogScope,
   TraceLogTimeRange,
 } from '../trace-log.types';
 import { TraceLogErrorUtil } from '../trace-log-error.util';
@@ -21,75 +24,128 @@ import { TraceLogUtil } from '../trace-log.util';
 const PREVIEW_TEMPLATE =
   '{{ printf "%d\\n%.' + TRACE_LOG_QUERY.previewLength + 's" (len (__line__)) (__line__) }}';
 const PREVIEW_STAGE = ' | line_format ' + JSON.stringify(PREVIEW_TEMPLATE);
-const GATEWAY_STAGE =
-  ' |~ `^\\[[^\\]]+\\] [A-Z]+ +\\[traceId=[^\\]]+\\] \\[GatewayProxyService\\] `';
-const OUTCOME_STAGE =
-  ' |~ `^\\[[^\\]]+\\] [A-Z]+ +\\[traceId=[^\\]]+\\] \\[(SystemRequestLog|ServiceRequestLog|GlobalExceptionFilter)\\] `';
-const STRUCTURE_STAGE =
-  ' |~ `^\\[[^\\]]+\\] [A-Z]+ +\\[traceId=[^\\]]+\\] \\[((TraceMethod|BullMQTrace|GatewayProxyService|SystemRequestLog|ServiceRequestLog|HttpAccess)\\] |RemoteClientBase\\] .*("traceMethodRpc":true|"outcome":"(succeeded|failed)"))`';
-const STRUCTURE_PAGE_SIZE = TRACE_LOG_QUERY.limit - 2 * TRACE_LOG_QUERY.keyLimit;
+const STRUCTURE_PAGE_SIZE = TRACE_LOG_QUERY.limit;
 const NANOSECONDS_PER_MILLISECOND = 1_000_000n;
-const ERROR_TRACE_STAGE = ' | trace_id =~ "[a-fA-F0-9]{32}"';
-const ERROR_TRACE_PREFIX = '\\[traceId=[a-fA-F0-9]{32}( spanId=[a-fA-F0-9]{16})?\\]';
-const statusMatcher = (status: string) =>
-  '"status"[[:space:]]*:[[:space:]]*' + status + '[[:space:]]*[,}]';
-const ERROR_HTTP_STATUS = statusMatcher('[45][0-9]{2}');
-const ERROR_OUTCOME = '"outcome"[[:space:]]*:[[:space:]]*"failed"';
-const ERROR_RPC_MESSAGE = '"message"[[:space:]]*:[[:space:]]*"远程调用失败"';
-const HTTP_LOGGERS =
-  '(GatewayProxyService|SystemRequestLog|ServiceRequestLog|HttpAccess|GlobalExceptionFilter)';
-const ERROR_KIND_LOGGERS = { http: HTTP_LOGGERS, rpc: 'RemoteClientBase', method: 'TraceMethod' };
-const ERROR_LOG_STAGE =
-  ' |~ `^\\[[^\\]]+\\] (ERROR[[:space:]]+' +
-  ERROR_TRACE_PREFIX +
-  '|[A-Z]+[[:space:]]+' +
-  ERROR_TRACE_PREFIX +
-  '[[:space:]]+\\[(' +
-  HTTP_LOGGERS +
-  '\\] .*' +
-  ERROR_HTTP_STATUS +
-  '|(TraceMethod|BullMQTrace)\\] .*' +
-  ERROR_OUTCOME +
-  '|RemoteClientBase\\] .*(' +
-  ERROR_HTTP_STATUS +
-  '|' +
-  ERROR_OUTCOME +
-  '|' +
-  ERROR_RPC_MESSAGE +
-  ')))`';
-const ERROR_PREVIEW_STAGE =
-  ' | line_format ' +
-  JSON.stringify(`{{ printf "%.${TRACE_LOG_ERRORS.previewLength}s" (__line__) }}`);
+const ERROR_STAGE =
+  ' | json event_kind="kind", event_status="status", event_outcome="outcome" | __error__ = ""' +
+  ' | (event_outcome = "failed" or event_status =~ "[45][0-9]{2}")';
 
-function errorFilterStage({ kind, status }: TraceLogErrorFilters): string {
-  // A malformed structured ERROR may still be generic. Keep its candidates for classification.
-  const logger = kind && kind !== 'log' ? ERROR_KIND_LOGGERS[kind] : undefined;
-  const kindStage = logger
-    ? ` |~ \`^\\[[^\\]]+\\] [A-Z]+[[:space:]]+${ERROR_TRACE_PREFIX}[[:space:]]+\\[${logger}\\]\``
-    : '';
-  const statusStage = Number.isInteger(status) ? ' |~ `' + statusMatcher(String(status)) + '`' : '';
-  return kindStage + statusStage;
-}
+const HTTP_STAGE =
+  ' | json event_kind="kind", verb="method", endpoint="name", elapsed="durationMs", event_context="context"' +
+  ' | __error__ = "" | event_kind="http" | event_context!="GlobalExceptionFilter" | verb=~"[A-Z]{1,16}" | endpoint=~"/[^?#[:space:]]*" | elapsed >= 0 | __error__=""';
+const SAMPLE_LIMIT = 10;
+const metricKey = ({ metric }: TraceMetric) =>
+  JSON.stringify([metric.service, metric.verb, metric.endpoint]);
 
 @Injectable()
 export class TraceLogService {
+  sources(): { jobs: string[] } {
+    const jobs = getConfig<string[]>('TraceLogJobs', [TRACE_LOG_QUERY.defaultJob], true, 'json');
+    return { jobs: [...new Set(jobs)] };
+  }
+
+  private httpSelector(form: TraceRankingForm) {
+    const job = this.resolveSource(form.job);
+    return (
+      this.getSelector(job, form.service ? 'service=' + JSON.stringify(form.service) : undefined) +
+      HTTP_STAGE
+    );
+  }
+
+  async ranking(form: TraceRankingForm) {
+    const selector = this.httpSelector(form);
+    const range = this.getTimeRange(form);
+    if (!range) return { list: [] };
+    // Loki range vectors use (start,end]. Align with query_range's [start,end).
+    const time = String(BigInt(range.end) - 1n);
+    const window =
+      '[' + String((BigInt(range.end) - BigInt(range.start)) / NANOSECONDS_PER_MILLISECOND) + 'ms]';
+    const group = ' by (service,verb,endpoint)';
+    const counts = (filter: string) =>
+      'sum' + group + '(count_over_time(' + selector + filter + window + '))';
+    const durations = selector + ' | unwrap elapsed | __error__=""' + window;
+    const queries = [
+      counts(''),
+      counts(' | elapsed >= ' + form.thresholdMs + ' | __error__=""'),
+      'avg_over_time(' + durations + ')' + group,
+      'quantile_over_time(0.95, ' + durations + ')' + group,
+      'max_over_time(' + durations + ')' + group,
+    ];
+    const signal = AbortSignal.timeout(TRACE_LOG_QUERY.timeoutMs);
+    const endpoint = this.getEndpoint();
+    const [totals, ...metrics] = await Promise.all(
+      queries.map((query) => this.readResults<TraceMetric>(endpoint, { query, time }, signal)),
+    );
+    const [slow, average, p95, maximum] = metrics.map(
+      (rows) => new Map(rows.map((row) => [metricKey(row), Number(row.value[1])])),
+    );
+    const list = totals.map((row) => {
+      const key = metricKey(row);
+      const { service, verb: method, endpoint: route } = row.metric;
+      return {
+        service,
+        method,
+        route,
+        count: Number(row.value[1]),
+        slowCount: slow.get(key) ?? 0,
+        averageMs: average.get(key) ?? 0,
+        p95Ms: p95.get(key) ?? 0,
+        maxMs: maximum.get(key) ?? 0,
+      };
+    });
+    list.sort((a, b) => b.p95Ms - a.p95Ms || b.count - a.count || a.route.localeCompare(b.route));
+    return { list };
+  }
+
+  async slow(form: SlowRequestsForm) {
+    const selector = this.httpSelector(form);
+    const range = this.getTimeRange(form);
+    if (!range) return { list: [] };
+    const query =
+      selector +
+      ' | verb=' +
+      JSON.stringify(form.method) +
+      ' | endpoint=' +
+      JSON.stringify(form.route) +
+      ' | elapsed >= ' +
+      form.thresholdMs +
+      ' | __error__="" | json event_status="status" | line_format "{{.trace_id}} {{.elapsed}} {{.event_status}}"';
+    const streams = await this.readLoki(
+      this.getEndpoint(),
+      { ...range, query, limit: SAMPLE_LIMIT, direction: 'backward' },
+      AbortSignal.timeout(TRACE_LOG_QUERY.timeoutMs),
+    );
+    const list = TraceLogUtil.toEntries(streams)
+      .reverse()
+      .flatMap(({ timestampNs, message }) => {
+        const [traceId, elapsed, status] = message.split(' ');
+        if (!TRACE_ID_PATTERN.test(traceId) || !Number.isFinite(Number(elapsed))) return [];
+        return [
+          { traceId, timestampNs, durationMs: Number(elapsed), status: Number(status) || null },
+        ];
+      });
+    return { list };
+  }
+
   async errors(filters: TraceLogErrorFilters = {}): Promise<TraceLogErrorResult> {
+    const job = this.resolveSource(filters.job);
     const lookbackMs = (filters.rangeMinutes ?? TRACE_LOG_ERRORS.maxRangeMinutes) * 60_000;
     const range = this.getTimeRange(filters, lookbackMs);
     if (!range) return { list: [], truncated: false };
     const selector = this.getSelector(
+      job,
       filters.service ? 'service=' + JSON.stringify(filters.service) : undefined,
     );
+    const kind = filters.kind === 'log' ? 'queue' : filters.kind;
+    const filter =
+      ERROR_STAGE +
+      (kind ? ' | event_kind = ' + JSON.stringify(kind) : '') +
+      (filters.status ? ' | event_status = ' + JSON.stringify(String(filters.status)) : '');
     const streams = await this.readLoki(
       this.getEndpoint(),
       {
         ...range,
-        query:
-          selector +
-          ERROR_TRACE_STAGE +
-          ERROR_LOG_STAGE +
-          errorFilterStage(filters) +
-          ERROR_PREVIEW_STAGE,
+        query: selector + filter + PREVIEW_STAGE,
         limit: TRACE_LOG_ERRORS.candidates + 1,
         direction: 'backward',
       },
@@ -101,14 +157,16 @@ export class TraceLogService {
   async query(
     traceId: string,
     structureBeforeNs?: string,
-    timeRange: TraceLogTimeRange = {},
+    scope: TraceLogScope = {},
   ): Promise<TraceLogResult> {
+    const job = this.resolveSource(scope.job);
     const traceFilter = this.getTraceFilter(traceId);
-    const range = this.getTimeRange(timeRange);
+    const range = this.getTimeRange(scope);
     if (!range) return { list: [], truncated: false };
     const endpoint = this.getEndpoint();
     const signal = AbortSignal.timeout(TRACE_LOG_QUERY.timeoutMs);
-    const structure = { ...range, query: this.getSelector() + traceFilter + STRUCTURE_STAGE };
+    const baseQuery = this.getSelector(job) + traceFilter;
+    const structure = { ...range, query: baseQuery };
     if (structureBeforeNs !== undefined) {
       if (!TRACE_TIMESTAMP_PATTERN.test(structureBeforeNs)) {
         throw new ProjectException('链路分页游标无效', HttpStatus.BAD_REQUEST);
@@ -121,67 +179,7 @@ export class TraceLogService {
       // Loki's end timestamp is exclusive. Revisit the boundary nanosecond.
       return this.readStructure(endpoint, { ...structure, end: String(cursor + 1n) }, signal);
     }
-    const primary = TraceLogUtil.toPreviews(
-      await this.readLoki(
-        endpoint,
-        {
-          ...range,
-          query: this.getSelector() + traceFilter + PREVIEW_STAGE,
-          limit: TRACE_LOG_QUERY.limit + 1,
-        },
-        signal,
-      ),
-    );
-    if (primary.length <= TRACE_LOG_QUERY.limit) return { list: primary, truncated: false };
-
-    // Preserve bounded sets of structural records before ordinary log rows.
-    const [gateway, outcomes, structural] = await Promise.all([
-      this.readLoki(
-        endpoint,
-        {
-          ...range,
-          query:
-            this.getSelector('service="gateway-service"') +
-            traceFilter +
-            GATEWAY_STAGE +
-            PREVIEW_STAGE,
-          limit: TRACE_LOG_QUERY.keyLimit,
-        },
-        signal,
-      ),
-      this.readLoki(
-        endpoint,
-        {
-          ...range,
-          query:
-            this.getSelector('service!="gateway-service"') +
-            traceFilter +
-            OUTCOME_STAGE +
-            PREVIEW_STAGE,
-          limit: TRACE_LOG_QUERY.keyLimit,
-          direction: 'backward',
-        },
-        signal,
-      ),
-      this.readStructure(endpoint, structure, signal),
-    ]);
-    const selected = new Map<string, TraceLogPreview>();
-    for (const entry of [
-      ...TraceLogUtil.toPreviews(gateway),
-      ...TraceLogUtil.toPreviews(outcomes),
-      ...structural.list,
-      ...primary,
-    ]) {
-      if (selected.size === TRACE_LOG_QUERY.limit) break;
-      selected.set(entry.entryId, entry);
-    }
-    return {
-      list: [...selected.values()].sort(TraceLogUtil.compareEntries),
-      truncated: true,
-      ...(structural.nextStructureBeforeNs && {
-        nextStructureBeforeNs: structural.nextStructureBeforeNs,
-      }),
-    };
+    return this.readStructure(endpoint, structure, signal);
   }
 
   private async readStructure(
@@ -214,19 +212,24 @@ export class TraceLogService {
   async detail(
     traceId: string,
     entryId: string,
-    timeRange: TraceLogTimeRange = {},
+    scope: TraceLogScope = {},
   ): Promise<{ message: string }> {
+    const job = this.resolveSource(scope.job);
     const traceFilter = this.getTraceFilter(traceId);
     const identity = TraceLogUtil.decodeEntryId(entryId);
     if (!identity) throw new ProjectException('日志标识无效', HttpStatus.BAD_REQUEST);
 
-    const range = this.getTimeRange(timeRange);
+    const range = this.getTimeRange(scope);
     const timestamp = BigInt(identity.timestampNs);
     if (!range || timestamp < BigInt(range.start) || timestamp >= BigInt(range.end))
       throw new ProjectException('日志已超出查询范围', HttpStatus.NOT_FOUND);
 
     const streamSelector = this.getSelector(
-      `service=${JSON.stringify(identity.service)},instance=${JSON.stringify(identity.instance)}`,
+      job,
+      'service=' +
+        JSON.stringify(identity.service) +
+        ',instance=' +
+        JSON.stringify(identity.instance),
     );
     const streams = await this.readLoki(
       this.getEndpoint(),
@@ -291,12 +294,23 @@ export class TraceLogService {
     if (!TRACE_ID_PATTERN.test(traceId)) {
       throw new ProjectException('traceId 必须是 32 位非全零十六进制字符', HttpStatus.BAD_REQUEST);
     }
-    return ' | trace_id = "' + traceId.toLowerCase() + '"';
+    const id = traceId.toLowerCase();
+    return ' | trace_id = "' + id + '"';
   }
 
-  private getSelector(matcher?: string): string {
-    const job = getConfig<string>('TraceLogLokiJob', TRACE_LOG_QUERY.defaultJob);
-    return '{job=' + JSON.stringify(job) + (matcher ? ',' + matcher : '') + '}';
+  private resolveSource(requestedJob?: string): string {
+    const { jobs } = this.sources();
+    const job = requestedJob ?? jobs[0];
+    if (!jobs.includes(job) || !TRACE_LOG_JOB_PATTERN.test(job)) {
+      throw new ProjectException('日志来源未配置', HttpStatus.BAD_REQUEST);
+    }
+    return job;
+  }
+
+  private getSelector(job: string, matcher?: string): string {
+    return (
+      '{trace_format="json_v1",job=' + JSON.stringify(job) + (matcher ? ',' + matcher : '') + '}'
+    );
   }
 
   private getEndpoint(): string {
@@ -311,22 +325,37 @@ export class TraceLogService {
     query: LokiLogQuery,
     signal: AbortSignal,
   ): Promise<LokiStream[]> {
-    try {
-      const url = new URL(endpoint);
-      url.pathname = url.pathname.replace(/\/+$/, '') + '/loki/api/v1/query_range';
-      url.search = new URLSearchParams({
+    return this.readResults<LokiStream>(
+      endpoint,
+      {
         query: query.query,
         start: query.start,
         end: query.end,
         direction: query.direction ?? 'forward',
         limit: String(query.limit),
-      }).toString();
+      },
+      signal,
+    );
+  }
+
+  private async readResults<T>(
+    endpoint: string,
+    params: Record<string, string>,
+    signal: AbortSignal,
+  ): Promise<T[]> {
+    const instant = 'time' in params;
+    try {
+      const url = new URL(endpoint);
+      url.pathname =
+        url.pathname.replace(/\/+$/, '') +
+        (instant ? '/loki/api/v1/query' : '/loki/api/v1/query_range');
+      url.search = new URLSearchParams(params).toString();
       const response = await fetch(url, { signal, redirect: 'error' });
       if (!response.ok || !response.body) throw new Error('Loki query failed');
-      const payload = await this.readBoundedJson(response.body);
+      const payload = await this.readBoundedJson<T>(response.body);
       if (
         payload.status !== 'success' ||
-        payload.data?.resultType !== 'streams' ||
+        payload.data?.resultType !== (instant ? 'vector' : 'streams') ||
         !Array.isArray(payload.data.result)
       ) {
         throw new Error('Unexpected Loki query response');
@@ -337,9 +366,9 @@ export class TraceLogService {
     }
   }
 
-  private async readBoundedJson(body: ReadableStream<Uint8Array>): Promise<{
+  private async readBoundedJson<T>(body: ReadableStream<Uint8Array>): Promise<{
     status: string;
-    data?: { resultType: string; result: LokiStream[] };
+    data?: { resultType: string; result: T[] };
   }> {
     const reader = body.getReader();
     const decoder = new TextDecoder();

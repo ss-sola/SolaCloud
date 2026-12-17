@@ -90,6 +90,7 @@ export class GatewayProxyService {
       },
     });
 
+    const inboundSpanId = ContextService.getTrace()?.spanId;
     const finish = (error?: string, status = response.statusCode) => {
       if (completed) return;
       completed = true;
@@ -114,6 +115,13 @@ export class GatewayProxyService {
         durationMs: Date.now() - startedAtMs,
         traceId: trace.traceId,
         error,
+        spanId: inboundSpanId,
+        outcome:
+          error === 'client_disconnected'
+            ? 'aborted'
+            : error || status >= 400
+              ? 'failed'
+              : 'succeeded',
         callSpanId: trace.spanId,
         parentSpanId: HttpTraceLog.parentSpanId(request),
         httpDetails: {

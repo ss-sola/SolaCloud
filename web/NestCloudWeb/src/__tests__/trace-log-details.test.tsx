@@ -7,8 +7,9 @@ import { TraceLogDetails } from '../modules/system/components/TraceLogDetails';
 import { TraceLogResults } from '../modules/system/components/TraceLogResults';
 
 it('loads one authorized detail on demand and formats the complete log next to its HTTP sections', async () => {
-  const prefix = '[2026-12-03 11:44:00] INFO [ServiceRequestLog] ';
   const payload = {
+    schemaVersion: 1,
+    kind: 'http',
     upstreamAddress: '127.0.0.1:3201',
     error: 'client_disconnected',
     httpDetails: {
@@ -19,7 +20,7 @@ it('loads one authorized detail on demand and formats the complete log next to i
       responseBody: { state: 'empty' },
     },
   };
-  const message = prefix + JSON.stringify(payload);
+  const message = JSON.stringify(payload);
   const fetchDetail = vi.spyOn(TraceLogApi, 'detail').mockResolvedValue({ message });
   const user = userEvent.setup();
   render(
@@ -42,7 +43,7 @@ it('loads one authorized detail on demand and formats the complete log next to i
   const raw = screen.getByText('日志原文');
   await user.click(raw);
   expect(raw.closest('details')?.querySelector('code')?.textContent).toBe(
-    `${prefix}\n${JSON.stringify(payload, null, 2)}`,
+    `${JSON.stringify(payload, null, 2)}`,
   );
   expect(fetchDetail).toHaveBeenCalledTimes(1);
 });
@@ -88,7 +89,13 @@ it('shows distinct enqueue and Worker nodes and retains individual retry details
     instanceAddress: null,
     timestampNs: `${1795269822000 + index * 50}000000`,
     level: 'INFO',
-    message: `[time] INFO [traceId=${'a'.repeat(32)} spanId=${span(index + 1)}] [BullMQTrace] ${JSON.stringify({ ...event, startedAtMs: 1795269822000 + index * 50, durationMs: 8 })}`,
+    message: JSON.stringify({
+      schemaVersion: 1,
+      spanId: span(index + 1),
+      ...event,
+      startedAtMs: 1795269822000 + index * 50,
+      durationMs: 8,
+    }),
   }));
   const fetchDetail = vi.spyOn(TraceLogApi, 'detail').mockImplementation(async (_trace, id) => ({
     message: entries.find(({ entryId }) => entryId === id)!.message,
@@ -128,22 +135,17 @@ it('shows distinct enqueue and Worker nodes and retains individual retry details
     within(workerDialog).getByRole('heading', { name: '执行 #3 · 第 2 次尝试' }),
   ).toBeVisible();
   expect(within(workerDialog).getByRole('button', { name: '查看 #2 · 失败' })).toBeVisible();
-  expect(fetchDetail).toHaveBeenLastCalledWith(
-    'trace',
-    'job-entry-3',
-    { signal: expect.any(AbortSignal), range: undefined },
-  );
+  expect(fetchDetail).toHaveBeenLastCalledWith('trace', 'job-entry-3', {
+    signal: expect.any(AbortSignal),
+    range: undefined,
+  });
 });
 
 it('shows a method node from its summary and loads its input and output when selected', async () => {
   mockTraceDiagramBrowserAPIs();
-  const prefix =
-    '[2026-12-03 11:44:00] INFO  [traceId=' +
-    'a'.repeat(32) +
-    ' spanId=' +
-    'b'.repeat(16) +
-    '] [TraceMethod] ';
   const summary = {
+    schemaVersion: 1,
+    spanId: 'b'.repeat(16),
     kind: 'method',
     name: 'FileService.load',
     outcome: 'succeeded',
@@ -156,8 +158,7 @@ it('shows a method node from its summary and loads its input and output when sel
       output: { state: 'truncated', value: { found: true } },
     },
   };
-  const suffix = '\n额外日志文本';
-  const message = prefix + JSON.stringify(payload) + suffix;
+  const message = JSON.stringify(payload);
   const fetchDetail = vi.spyOn(TraceLogApi, 'detail').mockResolvedValue({ message });
   const user = userEvent.setup();
   render(
@@ -173,7 +174,7 @@ it('shows a method node from its summary and loads its input and output when sel
             instanceAddress: null,
             timestampNs: '1795269821000000000',
             level: 'INFO',
-            message: prefix + JSON.stringify(summary),
+            message: JSON.stringify(summary),
           },
         ]}
       />
@@ -197,7 +198,7 @@ it('shows a method node from its summary and loads its input and output when sel
   const raw = dialogView.getByText('日志原文');
   await user.click(raw);
   expect(raw.closest('details')?.querySelector('code')?.textContent).toBe(
-    `${prefix}\n${JSON.stringify(payload, null, 2)}${suffix}`,
+    JSON.stringify(payload, null, 2),
   );
   expect(fetchDetail).toHaveBeenCalledExactlyOnceWith('trace', 'method-entry', {
     signal: expect.any(AbortSignal),
@@ -214,13 +215,13 @@ it('opens the first method invocation outside its playback step and the matching
     instanceAddress: null,
     timestampNs: String(1795269821000000000n + BigInt(number) * 1000000n),
     level: 'INFO',
-    message:
-      `[2026-12-03 11:44:00] INFO [traceId=${'a'.repeat(32)} spanId=${String(number).padStart(16, '0')}] [TraceMethod] ` +
-      JSON.stringify({
-        kind: 'method',
-        name: number === 3 ? 'FileService.save' : 'FileService.load',
-        outcome: 'succeeded',
-      }),
+    message: JSON.stringify({
+      schemaVersion: 1,
+      spanId: String(number).padStart(16, '0'),
+      kind: 'method',
+      name: number === 3 ? 'FileService.save' : 'FileService.load',
+      outcome: 'succeeded',
+    }),
   }));
   const fetchDetail = vi.spyOn(TraceLogApi, 'detail').mockResolvedValue({ message: '' });
   onTestFinished(() => fetchDetail.mockRestore());
@@ -274,13 +275,17 @@ it('emphasizes only the directly connected nodes when selecting a method link', 
     instance: 'middleware-service-local',
     instanceAddress: null,
     level: 'INFO',
-    message:
-      `[2026-12-03 11:44:00] INFO [traceId=${'a'.repeat(32)} spanId=${span(number)}] [${number === 1 ? 'ServiceRequestLog' : 'TraceMethod'}] ` +
-      JSON.stringify(
-        number === 1
-          ? { status: 200 }
-          : { kind: 'method', name: `FileService.step${number}`, parentSpanId: span(1) },
-      ),
+    message: JSON.stringify(
+      number === 1
+        ? { schemaVersion: 1, kind: 'http', spanId: span(number), status: 200 }
+        : {
+            schemaVersion: 1,
+            spanId: span(number),
+            kind: 'method',
+            name: `FileService.step${number}`,
+            parentSpanId: span(1),
+          },
+    ),
   }));
   const user = userEvent.setup();
   const { container } = render(

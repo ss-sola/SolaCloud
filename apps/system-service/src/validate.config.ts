@@ -12,6 +12,7 @@ import {
   Matches,
   Min,
 } from 'class-validator';
+import { TRACE_LOG_JOB_PATTERN } from './constants/trace-log.constants';
 
 /** system-service 配置校验。继承 DatabaseConfig，额外校验 RegistryUrl。 */
 export class SystemServiceConfig extends DatabaseConfig {
@@ -81,7 +82,10 @@ export class SystemServiceConfig extends DatabaseConfig {
   })
   TraceLogLokiUrl?: string;
 
+  @Transform(({ value }) => (typeof value === 'string' ? JSON.parse(value) : value))
   @IsOptional()
-  @Matches(/^[a-zA-Z0-9_.:-]+$/)
-  TraceLogLokiJob?: string;
+  @IsArray()
+  @ArrayNotEmpty()
+  @Matches(TRACE_LOG_JOB_PATTERN, { each: true })
+  TraceLogJobs?: string[];
 }

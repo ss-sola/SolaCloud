@@ -32,253 +32,143 @@ describe('TraceLogService', () => {
     vi.resetAllMocks();
   });
 
-  it('lists the newest qualifying error per trace without exposing log content', async () => {
-    const methodTraceId = 'a'.repeat(32);
-    const rpcTraceId = 'b'.repeat(32);
-    const levelTraceId = 'c'.repeat(32);
-    const successfulTraceId = 'd'.repeat(32);
-    const prefix = (id: string, context: string, level = 'INFO') =>
-      `[2026-12-03 11:01:00] ${level} [traceId=${id} spanId=1111111111111111] [${context}] `;
-    const entry = (index: number, message: string): LokiStream['values'][number] => [
-      String(1795269821000000000n + BigInt(index)),
-      Array.from(message).slice(0, 1200).join(''),
+  it('joins metric vectors by service, method and route and orders by p95', async () => {
+    const fetchLoki = vi.fn(async (url: URL) => {
+      const q = url.searchParams.get('query')!;
+      const metric = { service: 'api', verb: 'GET', endpoint: '/items' };
+      const value = q.includes('quantile_over_time')
+        ? 240
+        : q.includes('max_over_time')
+          ? 500
+          : q.includes('avg_over_time')
+            ? 180
+            : q.includes('elapsed >= 200')
+              ? 3
+              : 10;
+      const result = [{ metric, value: [1, String(value)] }];
+      if (value !== 3) result.unshift({ metric: { ...metric, verb: 'POST' }, value: [1, '1'] });
+      return Response.json({ status: 'success', data: { resultType: 'vector', result } });
+    });
+    vi.stubGlobal('fetch', fetchLoki);
+    const service = new TraceLogService();
+    const result = await service.ranking({
+      service: 'api',
+      thresholdMs: 200,
+      startAtMs: 1000,
+      endAtMs: 2000,
+    });
+    expect(result.list[0]).toEqual({
+      service: 'api',
+      method: 'GET',
+      route: '/items',
+      count: 10,
+      slowCount: 3,
+      averageMs: 180,
+      p95Ms: 240,
+      maxMs: 500,
+    });
+    expect(result.list[1].slowCount).toBe(0);
+    for (const [url] of fetchLoki.mock.calls) {
+      expect(url.searchParams.get('time')).toBe('1999999999');
+      expect(url.searchParams.get('query')).toContain('[1000ms]');
+    }
+    await expect(service.ranking({ job: 'untrusted', thresholdMs: 1 })).rejects.toThrow(
+      '日志来源未配置',
+    );
+  });
+
+  it('queries configured WZJ JSON events, including HTTP 200 business failures and original logs', async () => {
+    vi.mocked(getConfig).mockImplementation((key, fallback) => {
+      if (key === 'TraceLogLokiUrl') return 'http://loki:3100';
+      if (key === 'TraceLogJobs') return ['solacloud-local', 'wzj-local'];
+      return fallback;
+    });
+    const timestamp = String(toNs(Date.now() - 1000));
+    const message = JSON.stringify({
+      schemaVersion: 1,
+      traceId,
+      spanId: '1'.repeat(16),
+      kind: 'http',
+      outcome: 'failed',
+      method: 'GET',
+      name: '/api/items?token=PRIVATE_QUERY',
+      status: 200,
+      instance: 12345,
+    });
+    const stream = { service: 'wzj-api', instance: '12345' };
+    const queryLoki = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(streams([{ stream, values: [[timestamp, project(message)]] }]))
+      .mockResolvedValueOnce(streams([{ stream, values: [[timestamp, project(message)]] }]))
+      .mockResolvedValueOnce(streams([{ stream, values: [[timestamp, message]] }]));
+    vi.stubGlobal('fetch', queryLoki);
+    const service = new TraceLogService();
+    const scope = { job: 'wzj-local' };
+
+    expect(service.sources()).toEqual({ jobs: ['solacloud-local', 'wzj-local'] });
+    expect(await service.errors(scope)).toEqual({
+      list: [
+        {
+          traceId,
+          timestampNs: timestamp,
+          service: 'wzj-api',
+          kind: 'http',
+          operation: 'GET /api/items',
+          status: 200,
+        },
+      ],
+      truncated: false,
+    });
+    const trace = await service.query(traceId, undefined, scope);
+    expect(trace.list[0]).toMatchObject({ service: 'wzj-api', instance: '12345', message });
+    expect(await service.detail(traceId, trace.list[0].entryId, scope)).toEqual({ message });
+    await expect(service.errors({ job: 'other-app' })).rejects.toThrow('日志来源未配置');
+    expect(queryLoki).toHaveBeenCalledTimes(3);
+    const queries = queryLoki.mock.calls.map(([url]) => (url as URL).searchParams.get('query'));
+    expect(queries[0]).toContain('{trace_format="json_v1",job="wzj-local"} | json');
+    expect(queries[1]).toContain('trace_id = "' + traceId + '"');
+    expect(queries[2]).toContain('instance="12345"');
+  });
+
+  it('filters V1 failures, deduplicates trace IDs and omits details from summaries', async () => {
+    const service = new TraceLogService();
+    const stream = { service: 'api', instance: 'a' };
+    const failure = {
+      schemaVersion: 1,
+      traceId,
+      kind: 'http',
+      method: 'GET',
+      name: '/items?token=hidden',
+      status: 500,
+      outcome: 'failed',
+    };
+    const events = [
+      failure,
+      { ...failure, status: 503, httpDetails: { secret: 'x'.repeat(2000) } },
+      { ...failure, traceId: 'a'.repeat(32), kind: 'queue' },
+      { ...failure, traceId: 'b'.repeat(32), kind: 'method', name: 'Account.load' },
+      { ...failure, schemaVersion: undefined, traceId: 'c'.repeat(32) },
+      { ...failure, traceId: 'd'.repeat(32), kind: 'rpc', name: '/rpc' },
     ];
-    const queryLoki = vi.fn(async () =>
+    const fetchLoki = vi.fn(async () =>
       streams([
         {
-          stream: { service: 'gateway-service' },
-          values: [
-            entry(
-              5,
-              prefix(traceId.toUpperCase(), 'GatewayProxyService') +
-                JSON.stringify({
-                  method: 'GET',
-                  path: '/api/items/:id?token=PRIVATE_QUERY',
-                  status: 502,
-                  httpDetails: { responseBody: { value: 'PRIVATE_BODY'.repeat(200) } },
-                }),
-            ),
-            entry(1, prefix(traceId, 'GatewayProxyService') + '{"status":401}'),
-            entry(8, prefix('0'.repeat(32), 'GatewayProxyService', 'ERROR') + 'invalid trace'),
-            entry(
-              9,
-              prefix(successfulTraceId, 'GatewayProxyService') +
-                '{"status":200,"httpDetails":{"responseBody":{"value":{"status":500}}}}',
-            ),
-            entry(10, '[2026-12-03 11:01:00] ERROR [NoTrace] omitted'),
-          ],
-        },
-        {
-          stream: { service: 'middleware-service' },
-          values: [
-            entry(
-              6,
-              prefix(methodTraceId, 'TraceMethod') +
-                '{"kind":"method","name":"FileService.getDetail","outcome":"failed","methodDetails":{"input":{"value":"PRIVATE_PARAM"}}}',
-            ),
-            entry(
-              4,
-              prefix(rpcTraceId, 'RemoteClientBase', 'WARN') +
-                '{"method":"GET","route":"/file/detail","message":"远程调用失败"}',
-            ),
-            entry(7, prefix(levelTraceId, 'CustomLogger', 'ERROR') + 'PRIVATE_ERROR\nSTACK'),
-          ],
+          stream,
+          values: events.map((event, index) => [String(index + 1), project(JSON.stringify(event))]),
         },
       ]),
     );
-    vi.stubGlobal('fetch', queryLoki);
-
-    const result = await new TraceLogService().errors();
-    expect(result).toEqual({
-      list: [
-        {
-          traceId: levelTraceId,
-          timestampNs: '1795269821000000007',
-          service: 'middleware-service',
-          kind: 'log',
-        },
-        {
-          traceId: methodTraceId,
-          timestampNs: '1795269821000000006',
-          service: 'middleware-service',
-          kind: 'method',
-          operation: 'FileService.getDetail',
-        },
-        {
-          traceId,
-          timestampNs: '1795269821000000005',
-          service: 'gateway-service',
-          kind: 'http',
-          operation: 'GET /api/items/:id',
-          status: 502,
-        },
-        {
-          traceId: rpcTraceId,
-          timestampNs: '1795269821000000004',
-          service: 'middleware-service',
-          kind: 'rpc',
-          operation: 'GET /file/detail',
-        },
-      ],
-      truncated: false,
-    });
-    expect(JSON.stringify(result)).not.toContain('PRIVATE_');
-
-    const request = vi.mocked(fetch).mock.calls[0][0] as URL;
-    const { searchParams } = request;
-    expect(request.pathname).toBe('/loki/api/v1/query_range');
-    expect(searchParams.get('query')).toContain('{job="solacloud-local"} | trace_id =~');
-    expect(searchParams.get('query')).toContain('RemoteClientBase');
-    expect(searchParams.get('query')).toContain('line_format');
-    expect(searchParams.get('direction')).toBe('backward');
-    expect(searchParams.get('limit')).toBe('501');
-    expect(BigInt(searchParams.get('end')!) - BigInt(searchParams.get('start')!)).toBe(
-      86400000000000n,
+    vi.stubGlobal('fetch', fetchLoki);
+    const result = await service.errors();
+    expect(result.list.map((x) => x.kind)).toEqual(['rpc', 'method', 'log', 'http']);
+    expect(result.list[3]).toMatchObject({ status: 503, operation: 'GET /items' });
+    expect(JSON.stringify(result)).not.toContain('hidden');
+    expect((await service.errors({ kind: 'http', status: 500, service: 'api' })).list).toHaveLength(
+      1,
     );
-  });
-
-  it.each([51, 501])(
-    'flags truncation when the %i candidate rows exceed a list bound',
-    async (count) => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async () =>
-          streams([
-            {
-              stream: { service: 'rag-service' },
-              values: Array.from({ length: count }, (_, index) => {
-                const id = (count === 501 ? 1 : index + 1).toString(16).padStart(32, '0');
-                return [
-                  String(1795269821000000000n + BigInt(index)),
-                  `[time] ERROR [traceId=${id}] [Trace] error`,
-                ];
-              }),
-            },
-          ]),
-        ),
-      );
-      const result = await new TraceLogService().errors();
-      expect(result.truncated).toBe(true);
-      expect(result.list).toHaveLength(count === 501 ? 1 : 50);
-    },
-  );
-
-  it('applies error filters before selecting the newest representative for each trace', async () => {
-    const entry = (
-      index: number,
-      logger: string,
-      fields: Record<string, unknown>,
-    ): LokiStream['values'][number] => [
-      String(1795269821000000000n + BigInt(index)),
-      `[time] ERROR [traceId=${traceId}] [${logger}] ${JSON.stringify(fields)}`,
-    ];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        streams([
-          {
-            stream: { service: 'system-service' },
-            values: [
-              entry(4, 'ServiceRequestLog', { method: 'GET', path: '/files', status: 500 }),
-              entry(3, 'RemoteClientBase', { method: 'GET', route: '/files', status: 404 }),
-              entry(1, 'ServiceRequestLog', { method: 'GET', path: '/files', status: 404 }),
-            ],
-          },
-          {
-            stream: { service: 'gateway-service' },
-            values: [
-              entry(5, 'GatewayProxyService', { method: 'GET', path: '/files', status: 404 }),
-            ],
-          },
-        ]),
-      ),
+    expect((vi.mocked(fetch).mock.calls[1][0] as URL).searchParams.get('query')).toContain(
+      'event_status = "500"',
     );
-
-    const result = await new TraceLogService().errors({
-      service: 'system-service',
-      kind: 'http',
-      status: 404,
-      rangeMinutes: 15,
-    });
-    expect(result).toEqual({
-      list: [
-        {
-          traceId,
-          timestampNs: '1795269821000000001',
-          service: 'system-service',
-          kind: 'http',
-          operation: 'GET /files',
-          status: 404,
-        },
-      ],
-      truncated: false,
-    });
-    const request = vi.mocked(fetch).mock.calls[0][0] as URL;
-    const { searchParams } = request;
-    const parts = searchParams.get('query')!.split(' |~ ');
-    expect(parts[0]).toContain('{job="solacloud-local",service="system-service"}');
-    expect(parts[2]).toContain('SystemRequestLog');
-    expect(parts[2]).not.toContain('RemoteClientBase');
-    expect(parts[3]).toContain('404');
-    expect(BigInt(searchParams.get('end')!) - BigInt(searchParams.get('start')!)).toBe(
-      900000000000n,
-    );
-  });
-
-  it('preserves generic ERROR entries emitted from structured loggers when filtering by log kind', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        streams([
-          {
-            stream: { service: 'rag-service' },
-            values: [
-              [
-                '1795269821000000004',
-                `[time] ERROR [traceId=${traceId}] [RemoteClientBase] {"outcome":"failed"}`,
-              ],
-              [
-                '1795269821000000003',
-                `[time] ERROR [traceId=${traceId}] [RemoteClientBase] plain error`,
-              ],
-            ],
-          },
-        ]),
-      ),
-    );
-    const result = await new TraceLogService().errors({ kind: 'log' });
-    expect(result.list).toEqual([
-      { traceId, timestampNs: '1795269821000000003', service: 'rag-service', kind: 'log' },
-    ]);
-    const request = vi.mocked(fetch).mock.calls[0][0] as URL;
-    expect(request.searchParams.get('query')!.split(' |~ ')).toHaveLength(2);
-  });
-
-  it('lists failed BullMQ attempts as generic errors without exposing job data', async () => {
-    const timestampNs = '1795269821000000010';
-    const failed =
-      `[time] INFO [traceId=${traceId} spanId=1111111111111111] [BullMQTrace] ` +
-      JSON.stringify({
-        kind: 'queue',
-        phase: 'process',
-        name: 'generateReport',
-        queue: 'reports',
-        jobId: '42',
-        attempt: 1,
-        outcome: 'failed',
-      });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        streams([{ stream: { service: 'report-service' }, values: [[timestampNs, failed]] }]),
-      ),
-    );
-    await expect(new TraceLogService().errors({ kind: 'log' })).resolves.toEqual({
-      list: [{ traceId, timestampNs, service: 'report-service', kind: 'log' }],
-      truncated: false,
-    });
-    const requestUrl = vi.mocked(fetch).mock.calls[0][0] as URL;
-    expect(requestUrl.searchParams.get('query')).toContain('(TraceMethod|BullMQTrace)');
   });
 
   it('converts filter query strings and rejects bad values with the application validation pipe', async () => {
@@ -335,11 +225,11 @@ describe('TraceLogService', () => {
     const endAtMs = startAtMs + dayMs;
     const timeRange = { startAtMs, endAtMs };
     const timestampNs = String(toNs(endAtMs - 1));
-    const original = '[time] ERROR [traceId=' + traceId + '] [Trace] sample';
+    const original = JSON.stringify({ schemaVersion: 1, kind: 'http', traceId, status: 500 });
     const stream = { service: 'system-service', instance: 'system-service-127.0.0.1-3200' };
     const readLoki = vi
       .fn()
-      .mockResolvedValueOnce(streams([{ stream, values: [[timestampNs, original]] }]))
+      .mockResolvedValueOnce(streams([{ stream, values: [[timestampNs, project(original)]] }]))
       .mockResolvedValueOnce(streams([{ stream, values: [[timestampNs, project(original)]] }]))
       .mockResolvedValueOnce(streams([]))
       .mockResolvedValueOnce(streams([{ stream, values: [[timestampNs, original]] }]));
@@ -444,7 +334,7 @@ describe('TraceLogService', () => {
     expect(queryLoki).toHaveBeenCalledTimes(1);
     const [url] = vi.mocked(fetch).mock.calls[0];
     expect((url as URL).searchParams.get('query')).toContain(
-      `{job="solacloud-local"} | trace_id = "${traceId}" | line_format `,
+      `{trace_format="json_v1",job="solacloud-local"} | trace_id = "${traceId}" | line_format `,
     );
     expect(result).toMatchObject({
       list: [
@@ -455,119 +345,27 @@ describe('TraceLogService', () => {
     });
   });
 
-  it('reserves HTTP, marked RPC, method and BullMQ completion rows when ordinary logs exceed the limit', async () => {
-    const selection = { service: 'system-service', instance: 'system-service-127.0.0.1-3201' };
-    const base = toNs(Date.now() - 5000);
-    const ordinary: LokiStream = {
-      stream: selection,
-      values: Array.from({ length: 501 }, (_, index) => [
-        String(base + BigInt(index)),
-        project('log ' + index),
-      ]),
-    };
-    const gateway: LokiStream = {
-      stream: { service: 'gateway-service', instance: 'gateway-service-127.0.0.1-3100' },
-      values: [[String(base + 502n), project('gateway completion')]],
-    };
-    const completion: LokiStream = {
-      stream: selection,
-      values: [[String(base + 501n), project('system completion')]],
-    };
-    const queuePrefix = `[time] INFO [traceId=${traceId} spanId=1111111111111111] [BullMQTrace] `;
-    const enqueue =
-      queuePrefix +
-      JSON.stringify({
-        kind: 'queue',
-        phase: 'enqueue',
-        name: 'generateReport',
-        queue: 'reports',
-        jobId: '42',
-        parentSpanId: '2222222222222222',
-        durationMs: 2,
-        outcome: 'succeeded',
-      });
-    const process =
-      queuePrefix.replace('1111111111111111', '3333333333333333') +
-      JSON.stringify({
-        kind: 'queue',
-        phase: 'process',
-        name: 'generateReport',
-        queue: 'reports',
-        jobId: '42',
-        attempt: 1,
-        parentSpanId: '1111111111111111',
-        durationMs: 15,
-        outcome: 'succeeded',
-      });
-    const workerTimestampNs = String(base + 506n);
-    const structural: LokiStream = {
-      stream: selection,
-      values: [
-        [String(base + 503n), project('method completion')],
-        [String(base + 504n), project('marked RPC completion')],
-        [String(base + 505n), project(enqueue)],
-        [workerTimestampNs, project(process)],
-      ],
-    };
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValueOnce(streams([ordinary]))
-        .mockResolvedValueOnce(streams([gateway]))
-        .mockResolvedValueOnce(streams([completion]))
-        .mockResolvedValueOnce(streams([structural]))
-        .mockResolvedValueOnce(
-          streams([{ stream: selection, values: [[workerTimestampNs, process]] }]),
-        ),
-    );
-
-    const service = new TraceLogService();
-    const result = await service.query(traceId);
-    expect(result.truncated).toBe(true);
-    expect(result.list).toHaveLength(500);
-    const [structureQuery] = vi.mocked(fetch).mock.calls[3];
-    expect((structureQuery as URL).searchParams.get('query')).toContain('TraceMethod');
-    expect((structureQuery as URL).searchParams.get('query')).toContain('BullMQTrace');
-    expect((structureQuery as URL).searchParams.get('query')).toContain('ServiceRequestLog');
-    expect((structureQuery as URL).searchParams.get('query')).toContain('"traceMethodRpc":true');
-    expect((structureQuery as URL).searchParams.get('query')).toContain(
-      '"outcome":"(succeeded|failed)"',
-    );
-    expect(result.list.slice(-6).map((row) => row.message)).toEqual([
-      'system completion',
-      'gateway completion',
-      'method completion',
-      'marked RPC completion',
-      enqueue,
-      process,
-    ]);
-    await expect(service.detail(traceId, result.list.at(-1)!.entryId)).resolves.toEqual({
-      message: process,
-    });
-  });
-
   it('reserves method metadata in preview and loads projections only in log detail', async () => {
     const service = new TraceLogService();
     const timestamp = String(Date.now() - 2000) + '000003';
-    const prefix = `[2026-12-03 12:00:00] INFO [traceId=${traceId} spanId=1111111111111111] [TraceMethod] `;
     const metadata = {
+      schemaVersion: 1,
+      traceId,
+      spanId: '1'.repeat(16),
       kind: 'method',
       name: 'FileService.getDetail',
       parentSpanId: '2222222222222222',
       outcome: 'succeeded',
     };
-    const original =
-      prefix +
-      JSON.stringify({
-        ...metadata,
-        methodDetails: {
-          input: {
-            state: 'captured',
-            value: { id: 7, httpDetails: { sample: '中'.repeat(1300) } },
-          },
+    const original = JSON.stringify({
+      ...metadata,
+      methodDetails: {
+        input: {
+          state: 'captured',
+          value: { id: 7, httpDetails: { sample: '中'.repeat(1300) } },
         },
-      });
+      },
+    });
     const stream = { service: 'middleware-service', instance: 'middleware-service-127.0.0.1-3300' };
     vi.stubGlobal(
       'fetch',
@@ -577,7 +375,7 @@ describe('TraceLogService', () => {
         .mockResolvedValueOnce(streams([{ stream, values: [[timestamp, original]] }])),
     );
     const preview = (await service.query(traceId)).list[0];
-    expect(preview.message).toBe(prefix + JSON.stringify(metadata));
+    expect(preview.message).toBe(JSON.stringify(metadata));
     await expect(service.detail(traceId, preview.entryId)).resolves.toEqual({ message: original });
   });
 
@@ -589,7 +387,7 @@ describe('TraceLogService', () => {
     const first: LokiStream['values'] = [
       [boundary, project('boundary one')],
       [boundary, project('boundary two')],
-      ...Array.from({ length: 371 }, (_, index): LokiStream['values'][number] => [
+      ...Array.from({ length: 499 }, (_, index): LokiStream['values'][number] => [
         String(base + BigInt(index + 3)),
         project('method ' + index),
       ]),
@@ -603,13 +401,13 @@ describe('TraceLogService', () => {
     const service = new TraceLogService();
     const page = await service.query(traceId, cursor);
     expect(page.nextStructureBeforeNs).toBe(boundary);
-    expect(page.list).toHaveLength(371);
+    expect(page.list).toHaveLength(499);
     const last = await service.query(traceId, page.nextStructureBeforeNs);
     expect(last.list.map(({ message }) => message)).toEqual(['boundary one', 'boundary two']);
     expect(last.nextStructureBeforeNs).toBeUndefined();
     const [nextRequest] = queryLoki.mock.calls[1];
     expect((nextRequest as URL).searchParams.get('end')).toBe(String(BigInt(boundary) + 1n));
-    expect((nextRequest as URL).searchParams.get('query')).toContain('BullMQTrace');
+    expect((nextRequest as URL).searchParams.get('query')).toContain('trace_format="json_v1"');
   });
 
   it('looks up one original from its trace, stream and timestamp using a Unicode-safe projection', async () => {

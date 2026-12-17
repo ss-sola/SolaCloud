@@ -1,7 +1,12 @@
 import type { TraceLogEntry } from '../api/traceLogApi';
 import { prepareCallConnectors } from './apiCallConnector';
 
-const sdkPrefix = /^\[[^\]]+\]\s+[A-Z]+\s+(?:\[traceId=[^\]]+\]\s+)?\[([^\]]+)\]\s*/;
+const jsonTraceContexts = new Map([
+  ['http', 'ServiceRequestLog'],
+  ['method', 'TraceMethod'],
+  ['queue', 'BullMQTrace'],
+  ['rpc', 'RemoteClientBase'],
+]);
 
 interface TraceLogSection {
   state: 'captured' | 'truncated' | 'omitted' | 'empty' | 'skipped';
@@ -9,6 +14,11 @@ interface TraceLogSection {
 }
 
 interface TraceLogFields {
+  schemaVersion?: number;
+  context?: string;
+  targetService?: string;
+  targetInstance?: string;
+  traceId?: string;
   parentSpanId?: string;
   callSpanId?: string;
   spanId?: string;
@@ -21,7 +31,7 @@ interface TraceLogFields {
   queue?: string;
   jobId?: string;
   attempt?: number;
-  outcome?: 'succeeded' | 'failed';
+  outcome?: 'succeeded' | 'failed' | 'aborted';
   traceMethodRpc?: boolean;
   method?: string;
   path?: string;
@@ -38,19 +48,16 @@ interface TraceLogFields {
 }
 
 export function parseLog(message: string) {
-  const [firstLine, nextLine] = message.trimStart().split(/\r?\n/, 2);
-  const prefix = sdkPrefix.exec(firstLine);
-  const content = prefix ? firstLine.slice(prefix[0].length) : firstLine;
+  const content = message;
   let fields: TraceLogFields | undefined;
-  if (content.startsWith('{')) {
-    try {
-      fields = JSON.parse(content) as TraceLogFields;
-    } catch {
-      // Old or multiline entries still have a readable first line.
-    }
+  try {
+    const event = JSON.parse(message) as TraceLogFields;
+    if (event.schemaVersion === 1) fields = event;
+  } catch {
+    // A truncated preview has no reliable structure.
   }
-  const spanId = /\[traceId=[a-f\d]{32} spanId=([a-f\d]{16})\]/i.exec(prefix?.[0] ?? '')?.[1];
-  const context = prefix?.[1];
+  const spanId = fields?.spanId;
+  const context = fields?.context ?? jsonTraceContexts.get(fields?.kind ?? '');
   const methodName =
     context === 'TraceMethod' && fields?.kind === 'method' && typeof fields.name === 'string'
       ? fields.name
@@ -76,7 +83,7 @@ export function parseLog(message: string) {
               : undefined,
         }
       : undefined;
-  return { content, context, nextLine, fields, spanId, methodName, queueEvent };
+  return { content, context, fields, spanId, methodName, queueEvent };
 }
 
 export const methodOutcomeLabels = { succeeded: '成功', failed: '失败', neutral: '未知' } as const;
@@ -86,26 +93,29 @@ export function traceCallStatus(
   { context, fields, methodName, queueEvent }: ReturnType<typeof parseLog>,
   level: TraceLogEntry['level'],
 ) {
+  if (fields?.outcome === 'aborted') return 'neutral';
   if (methodName || queueEvent || context === 'RemoteClientBase') {
     if (fields?.outcome === 'succeeded' || fields?.outcome === 'failed') return fields.outcome;
   }
   if (methodName) return 'neutral';
   if (queueEvent) return level === 'ERROR' ? 'failed' : 'neutral';
   const status = fields?.status ?? 0;
-  if (status >= 400 || level === 'ERROR') return 'failed';
+  if (status >= 400 || level === 'ERROR' || fields?.outcome === 'failed') return 'failed';
   return status >= 200 && status < 300 ? 'succeeded' : 'neutral';
 }
 
 export function formatTraceRequest(fields?: TraceLogFields): string | undefined {
-  const path = fields?.routePath ?? fields?.path ?? fields?.route ?? fields?.url;
-  if (typeof fields?.method === 'string' && typeof path === 'string') {
-    return fields.method + ' ' + path.split('?')[0];
-  }
+  if (typeof fields?.method !== 'string') return fields?.kind === 'rpc' ? fields.name : undefined;
+  const name = fields.traceId && typeof fields.name === 'string' ? fields.name : undefined;
+  const prefix = fields.method + ' ';
+  const path = fields.routePath ?? fields.path ?? fields.route ?? fields.url ?? name;
+  if (typeof path !== 'string') return;
+  return prefix + (path.startsWith(prefix) ? path.slice(prefix.length) : path).split(/[?#]/, 1)[0];
 }
 
 export function summarizeTraceLog(message: string) {
   const parsed = parseLog(message);
-  const { content, nextLine, fields, context, methodName, queueEvent } = parsed;
+  const { content, fields, methodName, queueEvent } = parsed;
   if (queueEvent) {
     return [
       queuePhaseLabels[queueEvent.phase] + ' ' + queueEvent.name,
@@ -128,10 +138,9 @@ export function summarizeTraceLog(message: string) {
     const parts = [request];
     if (typeof fields.status === 'number') parts.push('HTTP ' + fields.status);
     if (typeof fields.durationMs === 'number') parts.push(fields.durationMs + ' ms');
-    if (context === 'GlobalExceptionFilter' && nextLine?.trim()) parts.push(nextLine.trim());
     return parts.join(' · ');
   }
-  return content || nextLine?.trim() || '—';
+  return content || '—';
 }
 
 export function orderTraceLogEntries(entries: TraceLogEntry[]) {
@@ -159,7 +168,7 @@ export function orderTraceLogEntries(entries: TraceLogEntry[]) {
     .sort((left, right) => (left.order < right.order ? -1 : left.order > right.order ? 1 : 0));
 
   // The first gateway proxy entry is the ingress. Keep it ahead of its downstream
-  // events even for old logs and second-resolution exceptions.
+  // events when timestamps tie.
   const ingress = timeline.findIndex((row) => row.gatewayCall);
   if (ingress > 0) timeline.unshift(timeline.splice(ingress, 1)[0]);
   return timeline;
@@ -176,9 +185,9 @@ export function listUncollectedTargets(entries: TraceLogEntry[]): string[] {
   for (const entry of entries) {
     if (entry.service !== 'gateway-service') continue;
     const { context, fields } = parseLog(entry.message);
-    const instance = fields?.instance;
+    const instance = fields?.targetInstance;
     if (context !== 'GatewayProxyService') continue;
-    const service = fields?.service;
+    const service = fields?.targetService;
     const upstreamAddress = fields?.upstreamAddress;
     if (instance && collected.has(instance)) continue;
     if (typeof upstreamAddress === 'string' && upstreamAddress) {
@@ -231,9 +240,7 @@ export function buildTraceCallTree(entries: TraceLogEntry[]): TraceCallNode[] {
 
   for (const row of orderTraceLogEntries(entries)) {
     const { context, fields, spanId, methodName, queueEvent } = row.parsed;
-    const inbound = spanKey(spanId);
-    const remote = context === 'RemoteClientBase' ? spanKey(fields?.spanId) : undefined;
-    const id = remote ?? inbound ?? row.entry.entryId;
+    const id = spanKey(spanId) ?? row.entry.entryId;
     const node = byId.get(id) ?? { id, row, logs: [], children: [] };
     byId.set(id, node);
     node.logs.push(row.entry);
@@ -242,50 +249,25 @@ export function buildTraceCallTree(entries: TraceLogEntry[]): TraceCallNode[] {
     const completion =
       context === 'SystemRequestLog' || context === 'ServiceRequestLog' || context === 'HttpAccess';
     const remoteCompletion =
-      remote && (typeof fields?.durationMs === 'number' || typeof fields?.status === 'number');
+      context === 'RemoteClientBase' &&
+      (typeof fields?.durationMs === 'number' || typeof fields?.status === 'number');
     const rank = gateway || completion || methodName || queueEvent ? 3 : remoteCompletion ? 2 : 1;
     if (rank > (primary.get(id) ?? 0)) {
       primary.set(id, rank);
       node.row = row;
+      const parentId = spanKey(fields?.parentSpanId);
+      if (parentId && parentId !== id) parentIds.set(id, parentId);
+      else parentIds.delete(id);
     }
-    const explicitParent = spanKey(fields?.parentSpanId);
-    const parentId = remote
-      ? (explicitParent ?? inbound)
-      : gateway || completion || methodName || queueEvent
-        ? explicitParent
-        : undefined;
-    if (parentId && parentId !== id) parentIds.set(id, parentId);
     const callSpan = gateway && spanKey(fields?.callSpanId);
     if (callSpan && callSpan !== id) aliases.set(callSpan, id);
   }
 
   const roots: TraceCallNode[] = [];
   const parents = new Map<string, string>();
-  const gateways = [...byId.values()].filter(({ row }) => row.gatewayCall);
   for (const node of byId.values()) {
     const parentId = parentIds.get(node.id);
-    let parent = parentId ? byId.get(aliases.get(parentId) ?? parentId) : undefined;
-
-    // Old gateway records lack span linkage. Only attach a uniquely matching target.
-    if (
-      !parent &&
-      !parentId &&
-      !node.row.parsed.methodName &&
-      !node.row.parsed.queueEvent &&
-      node.row.entry.service !== 'gateway-service'
-    ) {
-      const entry = node.row.entry;
-      const matches = gateways.filter(({ row }) => {
-        const { fields } = row.parsed;
-        return (
-          !fields?.callSpanId &&
-          fields?.service === entry.service &&
-          (fields?.instance === entry.instance ||
-            (!!entry.instanceAddress && fields?.upstreamAddress === entry.instanceAddress))
-        );
-      });
-      if (matches.length === 1) parent = matches[0];
-    }
+    const parent = parentId ? byId.get(aliases.get(parentId) ?? parentId) : undefined;
 
     let ancestor = parent?.id;
     while (ancestor && ancestor !== node.id) ancestor = parents.get(ancestor);
@@ -346,7 +328,11 @@ function isLocalTraceAction(group: TraceCallNode, node: TraceCallNode) {
 }
 
 /** Project the call tree for display while preserving original IDs and execution order. */
-export function buildTraceCallView(roots: TraceCallNode[], excludedMethods: ReadonlySet<string>) {
+export function buildTraceCallView(
+  roots: TraceCallNode[],
+  excludedMethods: ReadonlySet<string>,
+  minimumMs = 0,
+) {
   const visibleRoots: TraceCallNode[] = [];
   const numbers = numberTraceCalls(roots);
   const methods = new Map<string, { name: string; count: number; visibleId?: string }>();
@@ -372,7 +358,10 @@ export function buildTraceCallView(roots: TraceCallNode[], excludedMethods: Read
       !!node.row.parsed.queueEvent ||
       node.row.parsed.fields?.traceMethodRpc === true;
 
-    const hide = methodName !== undefined && excludedMethods.has(methodName);
+    const duration = node.row.parsed.fields?.durationMs;
+    const hide =
+      (methodName !== undefined && excludedMethods.has(methodName)) ||
+      (minimumMs > 0 && typeof duration === 'number' && duration < minimumMs);
     if (methodName !== undefined) {
       const method = methods.get(methodName) ?? { name: methodName, count: 0 };
       method.count++;
@@ -485,12 +474,13 @@ function traceCallIdentity({ row }: TraceCallNode, parent?: TraceCallNode) {
   const outbound = context === 'RemoteClientBase';
   if (!outbound && context !== 'SystemRequestLog' && context !== 'ServiceRequestLog') return;
   const verb = typeof fields?.method === 'string' ? fields.method.trim().toUpperCase() : '';
-  const recordedRoute = fields?.routePath ?? fields?.route ?? fields?.path ?? fields?.url;
+  const recordedRoute =
+    fields?.routePath ?? fields?.route ?? fields?.path ?? fields?.url ?? fields?.name;
   const route = typeof recordedRoute === 'string' ? recordedRoute.split('?', 1)[0].trim() : '';
   if (!verb || !route) return;
   if (!outbound) return JSON.stringify(['http', service, verb, route]);
 
-  const destination = typeof fields?.service === 'string' ? fields.service.trim() : '';
+  const destination = typeof fields?.targetService === 'string' ? fields.targetService.trim() : '';
   if (destination) return JSON.stringify(['rpc', service, 'named', destination, verb, route]);
   const target = safeRpcTarget(fields?.target);
   if (target) return JSON.stringify(['rpc', service, 'address', target, verb, route]);

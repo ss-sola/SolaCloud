@@ -24,10 +24,35 @@ export interface TraceDateRange {
   endDate?: string;
 }
 
-export interface TraceErrorFiltersValue extends TraceDateRange {
+export interface TraceLogScope extends TraceDateRange {
+  job?: string;
+}
+
+export interface TraceErrorFiltersValue extends TraceLogScope {
   service?: string;
   kind?: TraceErrorItem['kind'];
   status?: number;
+}
+
+export interface RankingFilters extends TraceLogScope {
+  service?: string;
+  thresholdMs: number;
+}
+export interface RankedRoute {
+  service: string;
+  method: string;
+  route: string;
+  count: number;
+  slowCount: number;
+  averageMs: number;
+  p95Ms: number;
+  maxMs: number;
+}
+export interface SlowRequest {
+  timestampNs: string;
+  traceId: string;
+  durationMs: number;
+  status: number | null;
 }
 
 interface TraceLogPage {
@@ -36,12 +61,13 @@ interface TraceLogPage {
   nextStructureBeforeNs?: string;
 }
 
-function traceWindow(range?: TraceDateRange) {
-  if (!range?.startDate || !range.endDate) return {};
+function traceWindow(range?: TraceLogScope) {
+  const source = range?.job ? { job: range.job } : {};
+  if (!range?.startDate || !range.endDate) return source;
   const start = new Date(`${range.startDate}T00:00:00`);
   const end = new Date(`${range.endDate}T00:00:00`);
   end.setDate(end.getDate() + 1);
-  return { startAtMs: start.getTime(), endAtMs: end.getTime() };
+  return { ...source, startAtMs: start.getTime(), endAtMs: end.getTime() };
 }
 
 function queryPage(
@@ -65,6 +91,31 @@ function compareEntries(left: TraceLogEntry, right: TraceLogEntry) {
 }
 
 export const TraceLogApi = {
+  ranking(filters: RankingFilters, signal: AbortSignal) {
+    return ApiClient.request<{ list: RankedRoute[] }>('/api/system/trace-logs/ranking', {
+      signal,
+      query: {
+        ...traceWindow(filters),
+        service: filters.service,
+        thresholdMs: filters.thresholdMs,
+      },
+    });
+  },
+  slow(filters: RankingFilters, row: RankedRoute, signal: AbortSignal) {
+    return ApiClient.request<{ list: SlowRequest[] }>('/api/system/trace-logs/slow', {
+      signal,
+      query: {
+        ...traceWindow(filters),
+        service: row.service,
+        method: row.method,
+        route: row.route,
+        thresholdMs: filters.thresholdMs,
+      },
+    });
+  },
+  sources(signal: AbortSignal) {
+    return ApiClient.request<{ jobs: string[] }>('/api/system/trace-logs/sources', { signal });
+  },
   errors(filters: TraceErrorFiltersValue, signal: AbortSignal) {
     const { service, kind, status } = filters;
     return ApiClient.request<{ list: TraceErrorItem[]; truncated: boolean }>(
@@ -72,7 +123,7 @@ export const TraceLogApi = {
       { query: { service, kind, status, ...traceWindow(filters) }, signal },
     );
   },
-  async query(traceId: string, range?: TraceDateRange) {
+  async query(traceId: string, range?: TraceLogScope) {
     const window = traceWindow(range);
     const first = await queryPage(traceId, window);
     const entries = new Map(first.list.map((entry) => [entry.entryId, entry]));
@@ -110,7 +161,7 @@ export const TraceLogApi = {
   detail(
     traceId: string,
     entryId: string,
-    options: { signal: AbortSignal; range?: TraceDateRange },
+    options: { signal: AbortSignal; range?: TraceLogScope },
   ) {
     return ApiClient.request<{ message: string }>('/api/system/trace-logs/detail', {
       query: { traceId, entryId, ...traceWindow(options.range) },

@@ -16,13 +16,54 @@ import {
   traceNodeKind,
 } from '../modules/system/utils/traceLogPresentation';
 
-const log = (fields: object, logger: string) =>
-  '[2026-11-21 22:03:41] INFO  [traceId=0123 spanId=abcd] [' +
-  logger +
-  '] ' +
-  JSON.stringify(fields);
+const log = (fields: object, context: string, spanId = 'abcd') => {
+  const { service, instance, ...data } = fields as { service?: string; instance?: string };
+  return JSON.stringify({
+    schemaVersion: 1,
+    traceId: 'a'.repeat(32),
+    spanId,
+    context,
+    targetService: service,
+    targetInstance: instance,
+    ...data,
+  });
+};
 
 const span = (n: number) => n.toString(16).padStart(16, '0');
+
+it('builds a WZJ HTTP to method edge and preserves business failure on HTTP 200', () => {
+  const traceId = 'a'.repeat(32);
+  const root = row('wzj-api', 'http', 1, '', {});
+  root.message = JSON.stringify({
+    schemaVersion: 1,
+    traceId,
+    spanId: span(1),
+    kind: 'http',
+    method: 'GET',
+    name: '/api/items',
+    status: 200,
+    outcome: 'failed',
+    durationMs: 15,
+  });
+  const child = row('wzj-api', 'method', 2, '', {});
+  child.message = JSON.stringify({
+    schemaVersion: 1,
+    traceId,
+    spanId: span(2),
+    parentSpanId: span(1),
+    kind: 'method',
+    name: 'ItemService.read',
+    outcome: 'succeeded',
+    durationMs: 3,
+  });
+
+  const tree = buildTraceCallTree([child, root]);
+  expect(tree).toHaveLength(1);
+  expect(tree[0].children.map(({ id }) => id)).toEqual([span(2)]);
+  expect(formatTraceRequest(tree[0].row.parsed.fields)).toBe('GET /api/items');
+  expect(traceCallStatus(tree[0].row.parsed, root.level)).toBe('failed');
+  expect(tree[0].children[0].row.parsed.methodName).toBe('ItemService.read');
+});
 
 function row(
   service: string,
@@ -38,10 +79,7 @@ function row(
     instanceAddress: null,
     level: 'INFO',
     timestampNs: '1795269821009000000',
-    message: log(fields, context).replace(
-      'traceId=0123 spanId=abcd',
-      'traceId=' + 'a'.repeat(32) + ' spanId=' + span(spanId),
-    ),
+    message: log(fields, context, span(spanId)),
   };
 }
 
@@ -233,16 +271,14 @@ describe('trace log presentation', () => {
       { method: 'GET', path: '/api/system/auth/current?filter=x', status: 200, durationMs: 12 },
       'SystemRequestLog',
     );
-    expect(summarizeTraceLog(line + '\nstack frame')).toBe(
-      'GET /api/system/auth/current · HTTP 200 · 12 ms',
-    );
+    expect(summarizeTraceLog(line)).toBe('GET /api/system/auth/current · HTTP 200 · 12 ms');
   });
 
   it('keeps arbitrary JSON logs readable when HTTP and span fields have other types', () => {
     const fields = { method: 'internal', path: ['not', 'http'], spanId: 1234567890123456 };
     const message = log(fields, 'RemoteClientBase');
     expect(formatTraceRequest(parseLog(message).fields)).toBeUndefined();
-    expect(summarizeTraceLog(message)).toBe(JSON.stringify(fields));
+    expect(summarizeTraceLog(message)).toBe(message);
     const entry = {
       message,
       entryId: 'unstructured',
@@ -311,7 +347,7 @@ it('draws parallel calls under the recorded parent and groups exception logs int
   const roots = buildTraceCallTree([
     row('rag-service', 'leaf', 5, 'ServiceRequestLog', { parentSpanId: span(4), priority: 'high' }),
     row('system-service', 'exception', 3, 'GlobalExceptionFilter', {}),
-    row('system-service', 'remote', 3, 'RemoteClientBase', { spanId: span(4), status: 200 }),
+    row('system-service', 'remote', 4, 'RemoteClientBase', { parentSpanId: span(3), status: 200 }),
     row('system-service', 'request', 3, 'SystemRequestLog', { parentSpanId: span(2) }),
     row('middleware-service', 'parallel', 6, 'ServiceRequestLog', {
       parentSpanId: span(3),
@@ -892,4 +928,36 @@ it('uses individual departure stems for parallel service branches after filterin
   expect(branches.every(({ gutterX }) => gutterX === undefined)).toBe(true);
   expect(branches[0].from.x).toBeLessThan(branches[1].from.x);
   expect(branches[1].from.x).toBeLessThan(branches[2].from.x);
+});
+
+it('filters each call before grouping and keeps slower descendants and unknown durations', () => {
+  const roots = buildTraceCallTree([
+    row('api', 'root', 1, 'ServiceRequestLog', {}),
+    row('api', 'fast', 2, 'TraceMethod', {
+      kind: 'method',
+      name: 'A.read',
+      durationMs: 0.4,
+      parentSpanId: span(1),
+    }),
+    row('api', 'slow', 3, 'TraceMethod', {
+      kind: 'method',
+      name: 'A.read',
+      durationMs: 0.5,
+      parentSpanId: span(2),
+    }),
+    row('api', 'rpc', 4, 'RemoteClientBase', { durationMs: 0.1, parentSpanId: span(3) }),
+    row('other', 'service', 5, 'ServiceRequestLog', { durationMs: 2, parentSpanId: span(4) }),
+  ]);
+  const view = buildTraceCallView(roots, new Set(), 0.5);
+  expect(view.roots[0].children[0]).toMatchObject({
+    id: span(3),
+    viaHidden: 1,
+    children: [{ id: span(5), viaHidden: 1 }],
+  });
+  expect(buildUniqueTraceCallGraph(view).steps.map((step) => step.number)).toEqual([1, 3, 5]);
+  expect(buildTraceCallView(roots, new Set(['A.read']), 0.5).roots[0].children[0]).toMatchObject({
+    id: span(5),
+    viaHidden: 3,
+  });
+  expect(buildTraceCallView(roots, new Set(), 0).visibleMethodCount).toBe(2);
 });

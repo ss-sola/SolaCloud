@@ -12,6 +12,7 @@ const menuIconManifest: Record<string, string> = {
   account: '/assert/svg/access/account.svg',
   'system-observe-group': '/assert/svg/observe/system-observe-group.svg',
   'login-log': '/assert/svg/observe/login-log.svg',
+  'trace-log': '/assert/svg/observe/trace-log.svg',
   'operation-log': '/assert/svg/observe/operation-log.svg',
   'system-monitor-group': '/assert/svg/monitor/system-monitor-group.svg',
   'online-user-monitor': '/assert/svg/monitor/online-user-monitor.svg',

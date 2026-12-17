@@ -3,26 +3,22 @@ local.file_match "trace" {
     {
       __path__ = "/trace-logs/gateway-service/**/*-trace.log",
       job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
-      service = "gateway-service",
-      instance = coalesce(sys.env("TRACE_LOG_GATEWAY_INSTANCE"), "gateway-service"),
     },
     {
       __path__ = "/trace-logs/system-service/**/*-trace.log",
       job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
-      service = "system-service",
-      instance = coalesce(sys.env("TRACE_LOG_SYSTEM_INSTANCE"), "system-service"),
     },
     {
       __path__ = "/trace-logs/middleware-service/**/*-trace.log",
       job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
-      service = "middleware-service",
-      instance = coalesce(sys.env("TRACE_LOG_MIDDLEWARE_INSTANCE"), "middleware-service"),
     },
     {
       __path__ = "/trace-logs/rag-service/**/*-trace.log",
       job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
-      service = "rag-service",
-      instance = coalesce(sys.env("TRACE_LOG_RAG_INSTANCE"), "rag-service"),
+    },
+    {
+      __path__ = "/trace-logs/secondary/**/*.jsonl",
+      job = coalesce(sys.env("TRACE_LOG_SECONDARY_JOB"), "secondary-local"),
     },
   ]
   sync_period = "5s"
@@ -34,8 +30,22 @@ loki.source.file "trace" {
 }
 
 loki.process "trace" {
-  stage.regex {
-    expression = "^\\[[^\\]]+\\] INFO +\\[traceId=(?P<trace_id>[0-9a-f]{32}) spanId=[0-9a-f]{16}\\]"
+  stage.json {
+    expressions = { version = "schemaVersion", trace_id = "traceId", service = "service", instance = "instance" }
+    drop_malformed = true
+  }
+  stage.labels {
+    values = { service = "service", instance = "instance", event_version = "version" }
+  }
+  stage.match {
+    selector = "{job=~\".+\",event_version!=\"1\"}"
+    action = "drop"
+  }
+  stage.label_drop {
+    values = ["event_version"]
+  }
+  stage.static_labels {
+    values = { trace_format = "json_v1" }
   }
   stage.structured_metadata {
     values = { trace_id = "trace_id" }

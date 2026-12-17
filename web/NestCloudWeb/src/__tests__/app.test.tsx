@@ -998,6 +998,15 @@ describe('NestCloudWeb app', () => {
             menuTree: [
               {
                 id: 6,
+                code: 'trace-log-page',
+                name: '集中日志查询',
+                routeName: 'trace-log',
+                icon: 'operation-log',
+                isGroup: false,
+                children: [],
+              },
+              {
+                id: 7,
                 code: 'operation-log-management',
                 name: '操作日志',
                 routeName: 'operation-log',
@@ -1088,6 +1097,8 @@ describe('NestCloudWeb app', () => {
     ]);
 
     const view = await renderApp('/system/operation-log');
+    expect(await screen.findByRole('link', { name: '集中日志' })).toBeVisible();
+    expect(view.container.querySelector('img[src="/assert/svg/observe/trace-log.svg"]')).not.toBeNull();
 
     expect(await screen.findByRole('button', { name: '查询' })).toBeInTheDocument();
     expect(await screen.findByText('字典资源')).toBeInTheDocument();

@@ -1,3 +1,4 @@
+import { useTraceSource } from '../api/fileTraceSource';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { TraceDateRange } from '../api/traceLogApi';
@@ -70,6 +71,7 @@ export function TraceDateRangePicker({
   invalid,
   errorId,
 }: TraceDateRangePickerProps) {
+  const { file } = useTraceSource();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -223,6 +225,8 @@ export function TraceDateRangePicker({
               <span aria-hidden="true">至</span>
               <time>{value.endDate}</time>
             </>
+          ) : file ? (
+            '文件全部日期'
           ) : (
             '最近 24 小时'
           )}

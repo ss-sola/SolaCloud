@@ -205,8 +205,8 @@ const appRoutes: AppRoute[] = [
     path: '/system/trace-log',
     component: TraceLogPage,
     meta: {
-      title: '集中日志查询',
-      description: '按 traceId 查看网关和服务实例日志。',
+      title: '集中日志',
+      description: '查询错误链路、慢接口排行和调用耗时。',
       requiresAuth: true,
       permissions: ['system:trace-log:query'],
       viewportWorkspace: true,
