@@ -1,3 +1,4 @@
+import { Blob as NodeBlob } from 'node:buffer';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -48,9 +49,9 @@ it('opens with recent errors and supports opening a listed trace or searching by
   await screen.findByRole('button', { name: `查看链路 ${listedId}` });
   expect(screen.queryByRole('button', { name: '导出链路' })).not.toBeInTheDocument();
   expect(query).not.toHaveBeenCalled();
-  expect(errors).toHaveBeenCalledWith({}, expect.any(AbortSignal));
+  expect(errors).toHaveBeenCalledWith({ kind: 'http' }, expect.any(AbortSignal));
   await user.type(screen.getByLabelText('服务名或 traceId'), 'rag-service');
-  await user.selectOptions(screen.getByLabelText('错误类型'), 'http');
+  expect(screen.queryByLabelText('错误类型')).not.toBeInTheDocument();
   await user.type(screen.getByLabelText('HTTP 状态码'), '500');
   await user.click(screen.getByRole('button', { name: '日期范围' }));
   const calendar = within(screen.getByRole('dialog', { name: '选择日期范围' }));
@@ -76,7 +77,7 @@ it('opens with recent errors and supports opening a listed trace or searching by
     expect.any(AbortSignal),
   );
   await user.click(screen.getByRole('button', { name: '重置' }));
-  expect(errors).toHaveBeenLastCalledWith({}, expect.any(AbortSignal));
+  expect(errors).toHaveBeenLastCalledWith({ kind: 'http' }, expect.any(AbortSignal));
   await user.type(screen.getByLabelText('服务名或 traceId'), manualId.toUpperCase());
   expect(screen.queryByLabelText('traceId')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '查询' }));
@@ -116,7 +117,10 @@ it('keeps the selected source for listed and manually entered trace IDs', async 
   expect(source).toHaveDisplayValue('solacloud-local');
   await user.selectOptions(source, 'wzj-local');
   await user.click(screen.getByRole('button', { name: '查询' }));
-  expect(errors).toHaveBeenLastCalledWith({ job: 'wzj-local' }, expect.any(AbortSignal));
+  expect(errors).toHaveBeenLastCalledWith(
+    { job: 'wzj-local', kind: 'http' },
+    expect.any(AbortSignal),
+  );
   await user.click(await screen.findByRole('button', { name: `查看链路 ${listedId}` }));
   expect(query).toHaveBeenLastCalledWith(listedId, { job: 'wzj-local' });
   await user.click(screen.getByRole('button', { name: '返回错误链路' }));
@@ -200,6 +204,33 @@ it('opens a slow sample in the waterfall and preserves the expanded ranking on r
   expect(await screen.findByText('65.3%')).toBeVisible();
   expect(query).toHaveBeenCalledWith(traceId, { job: 'wzj' });
   expect(await screen.findByText(/21764/)).toBeVisible();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const minimum = screen.getByRole('spinbutton', { name: /最低耗时/ });
+  await user.type(minimum, '1620');
+  expect(screen.getByRole('button', { name: 'CourseQuery.listStudents' })).toBeVisible();
+  await user.type(minimum, '.1');
+  expect(screen.queryByRole('button', { name: 'CourseQuery.listStudents' })).toBeNull();
+  expect(screen.getByText('总耗时 2,480 ms')).toBeVisible();
+  await user.click(screen.getByText('调用图'));
+  const graphMinimum = screen.getByRole('spinbutton', { name: /最低耗时/ });
+  expect(graphMinimum).toHaveValue(1620.1);
+  await user.clear(graphMinimum);
+  await user.type(graphMinimum, '3000');
+  expect(screen.getByText('没有符合筛选条件的调用')).toBeVisible();
+  await user.click(screen.getByText('瀑布图'));
+  expect(screen.getByText('没有符合筛选条件的调用')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '清除耗时筛选' }));
+  expect(screen.getByRole('button', { name: 'CourseQuery.listStudents' })).toBeVisible();
+  expect(query).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole('button', { name: '收起全部' }));
   expect(screen.queryByRole('button', { name: 'CourseQuery.listStudents' })).toBeNull();
   await user.click(screen.getByText('返回慢接口排行'));
@@ -240,10 +271,17 @@ it('uses imported events for ranking, waterfall and detail without sending recor
     durationMs: 1200,
     methodDetails: { input: { state: 'captured', value: [21764] } },
   };
-  const file = new File([], 'events.jsonl');
-  Object.defineProperty(file, 'text', {
-    value: async () => [JSON.stringify(method), 'broken', JSON.stringify(http)].join('\n'),
-  });
+  const standalone = { ...method, traceId: 'd'.repeat(32) };
+  const content = [
+    JSON.stringify(method),
+    'broken',
+    JSON.stringify(http),
+    JSON.stringify(standalone),
+  ].join('\r\n');
+  const file = new File([content], 'events.jsonl');
+  // jsdom 的 Blob 缺少 arrayBuffer 和 text，用 Node Blob 提供分片读取。
+  const blob = new NodeBlob([content]);
+  Object.defineProperty(file, 'slice', { value: blob.slice.bind(blob) });
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -253,6 +291,10 @@ it('uses imported events for ranking, waterfall and detail without sending recor
   await user.upload(screen.getByLabelText('选择日志文件'), file);
   expect(await screen.findByText(/已跳过 1 条/)).toBeVisible();
   expect(screen.getByText(traceId)).toBeVisible();
+  expect(screen.getByText(standalone.traceId)).toBeVisible();
+  await user.click(screen.getByText('错误链路'));
+  expect(await screen.findByText('GET /local')).toBeVisible();
+  expect(screen.queryByText(standalone.traceId)).not.toBeInTheDocument();
   await user.click(screen.getByText('慢接口排行'));
   await user.click(await screen.findByText('100.0%'));
   await user.click(await screen.findByText(/查看瀑布图/));

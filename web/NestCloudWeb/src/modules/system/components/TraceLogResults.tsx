@@ -1,3 +1,4 @@
+import { TraceDurationFilter, type DurationFilter } from './TraceDurationFilter';
 import {
   memo,
   useCallback,
@@ -93,7 +94,9 @@ export function TraceLogResults({
   range,
   entries,
   truncated,
+  durationFilter,
 }: {
+  durationFilter?: DurationFilter;
   traceId: string;
   range?: TraceLogScope;
   entries: TraceLogEntry[];
@@ -136,6 +139,7 @@ export function TraceLogResults({
         traceId={traceId}
         range={range}
         roots={roots}
+        durationFilter={durationFilter}
         selectedId={highlightedId}
         onSelect={select}
         onHighlight={setHighlightedId}
@@ -162,6 +166,7 @@ function CallDiagram({
   traceId,
   range,
   roots,
+  durationFilter,
   selectedId,
   onSelect,
   onHighlight,
@@ -171,6 +176,7 @@ function CallDiagram({
   traceId: string;
   range?: TraceLogScope;
   roots: TraceCallNode[];
+  durationFilter?: DurationFilter;
   selectedId?: string;
   onSelect: (id: string, number: number) => void;
   onHighlight: (id: string) => void;
@@ -183,7 +189,11 @@ function CallDiagram({
   const [filterOpen, setFilterOpen] = useState(false);
   const [excludedMethods, setExcludedMethods] = useState<ReadonlySet<string>>(() => new Set());
   const [openCalls, setOpenCalls] = useState<{ visualId: string; initialCallId?: string }>();
-  const view = useMemo(() => buildTraceCallView(roots, excludedMethods), [roots, excludedMethods]);
+  const minimumMs = Number(durationFilter?.value || 0);
+  const view = useMemo(
+    () => buildTraceCallView(roots, excludedMethods, minimumMs),
+    [roots, excludedMethods, minimumMs],
+  );
   const graph = useMemo(() => buildUniqueTraceCallGraph(view), [view]);
   const calls = openCalls ? graph.callsByNode.get(openCalls.visualId) : undefined;
   const first = graph.nodes[0];
@@ -283,6 +293,7 @@ function CallDiagram({
         <button type="button" onClick={() => controls.zoomFromCenter(1)}>
           实际大小
         </button>
+        {durationFilter && <TraceDurationFilter {...durationFilter} />}
         {view.methods.length ? (
           <button
             type="button"
@@ -303,6 +314,11 @@ function CallDiagram({
           {expanded ? '退出全屏' : '全屏画布'}
         </button>
       </div>
+      {!graph.nodes.length && (
+        <p className="text-center my-2" role="status">
+          没有符合筛选条件的调用
+        </p>
+      )}
       <TraceStepPlayback playback={playback} />
       <div className={`${canvasStyles.stage} ${styles.stage}`}>
         <div

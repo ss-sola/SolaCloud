@@ -28,8 +28,32 @@ type Event = {
   httpDetails?: object;
   methodDetails?: object;
 };
-type RecordLine = { event: Event; entry: TraceLogEntry; raw: string };
-const limit = 64 * 1024 * 1024;
+type RecordLine = { event: Event; entry: TraceLogEntry; file: File; start: number; end: number };
+const importLimitMiB = 500;
+const chunkBytes = 2 * 1024 * 1024;
+
+// 按换行字节定位原文。跨块的 UTF-8 字符由同一个解码器拼接。
+async function* readLines(file: File) {
+  const decoder = new TextDecoder();
+  let start = 0;
+  let partial = '';
+  for (let offset = 0; offset < file.size; offset += chunkBytes) {
+    const bytes = new Uint8Array(await file.slice(offset, offset + chunkBytes).arrayBuffer());
+    let from = 0;
+    for (let i = bytes.indexOf(10); i !== -1; i = bytes.indexOf(10, from)) {
+      const raw = partial + decoder.decode(bytes.subarray(from, i));
+      const end = offset + i;
+      const cr = raw.endsWith('\r');
+      yield { raw: cr ? raw.slice(0, -1) : raw, start, end: cr ? end - 1 : end };
+      partial = '';
+      start = end + 1;
+      from = i + 1;
+    }
+    partial += decoder.decode(bytes.subarray(from), { stream: true });
+  }
+  if (start < file.size) yield { raw: partial + decoder.decode(), start, end: file.size };
+}
+
 function valid(event: Event) {
   return (
     event?.schemaVersion === 1 &&
@@ -76,15 +100,12 @@ export class FileTraceSource {
   skipped = 0;
   constructor(readonly name: string) {}
   static async load(files: File[]) {
-    if (files.reduce((sum, file) => sum + file.size, 0) > limit)
-      throw new Error('单次导入上限为 64 MiB，请分批选择。');
+    if (files.reduce((sum, file) => sum + file.size, 0) > importLimitMiB * 1024 * 1024)
+      throw new Error('单次导入上限为 ' + importLimitMiB + ' MiB，请分批选择。');
     const source = new FileTraceSource(files.map((file) => file.name).join('、'));
     for (const file of files) {
-      const lines = (await file.text()).replace(/^\uFEFF/, '').split(/\r?\n/);
-      for (const raw of lines) {
+      for await (const { raw, start, end } of readLines(file)) {
         if (!raw.trim()) continue;
-        if (source.records.length >= 100000)
-          throw new Error('单次最多导入 10 万条事件，请分批选择。');
         try {
           const data = JSON.parse(raw) as Event;
           if (!valid(data)) {
@@ -105,7 +126,7 @@ export class FileTraceSource {
             timestampNs,
             message: JSON.stringify(event),
           };
-          const line = { event, entry, raw };
+          const line = { event, entry, file, start, end };
           source.records.push(line);
           const trace = source.traces.get(event.traceId) ?? [];
           trace.push(line);
@@ -137,7 +158,7 @@ export class FileTraceSource {
   async detail(traceId: string, entryId: string) {
     const row = this.traces.get(traceId.toLowerCase())?.find((x) => x.entry.entryId === entryId);
     if (!row) throw new Error('文件中未找到该日志');
-    return { message: row.raw };
+    return { message: await row.file.slice(row.start, row.end).text() };
   }
   async errors(filters: TraceErrorFiltersValue) {
     const latest = new Map<string, TraceErrorItem>();

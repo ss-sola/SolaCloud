@@ -17,7 +17,7 @@ local.file_match "trace" {
       job = coalesce(sys.env("TRACE_LOG_LOKI_JOB"), "solacloud-local"),
     },
     {
-      __path__ = "/trace-logs/secondary/*.jsonl",
+      __path__ = "/trace-logs/secondary/**/*.jsonl",
       job = coalesce(sys.env("TRACE_LOG_SECONDARY_JOB"), "secondary-local"),
     },
   ]

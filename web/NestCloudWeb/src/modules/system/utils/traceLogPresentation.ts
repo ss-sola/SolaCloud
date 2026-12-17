@@ -328,7 +328,11 @@ function isLocalTraceAction(group: TraceCallNode, node: TraceCallNode) {
 }
 
 /** Project the call tree for display while preserving original IDs and execution order. */
-export function buildTraceCallView(roots: TraceCallNode[], excludedMethods: ReadonlySet<string>) {
+export function buildTraceCallView(
+  roots: TraceCallNode[],
+  excludedMethods: ReadonlySet<string>,
+  minimumMs = 0,
+) {
   const visibleRoots: TraceCallNode[] = [];
   const numbers = numberTraceCalls(roots);
   const methods = new Map<string, { name: string; count: number; visibleId?: string }>();
@@ -354,7 +358,10 @@ export function buildTraceCallView(roots: TraceCallNode[], excludedMethods: Read
       !!node.row.parsed.queueEvent ||
       node.row.parsed.fields?.traceMethodRpc === true;
 
-    const hide = methodName !== undefined && excludedMethods.has(methodName);
+    const duration = node.row.parsed.fields?.durationMs;
+    const hide =
+      (methodName !== undefined && excludedMethods.has(methodName)) ||
+      (minimumMs > 0 && typeof duration === 'number' && duration < minimumMs);
     if (methodName !== undefined) {
       const method = methods.get(methodName) ?? { name: methodName, count: 0 };
       method.count++;

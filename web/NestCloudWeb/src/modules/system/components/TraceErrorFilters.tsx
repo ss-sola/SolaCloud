@@ -21,15 +21,6 @@ export function dateRangeError(startDate: string, endDate: string, today: string
   return '';
 }
 
-type ErrorKind = NonNullable<TraceErrorFiltersValue['kind']>;
-
-const kindOptions: Record<ErrorKind, string> = {
-  http: 'HTTP 错误',
-  rpc: 'RPC 失败',
-  method: '方法失败',
-  log: '错误日志',
-};
-
 interface TraceErrorFiltersProps {
   filters: TraceErrorFiltersValue;
   jobs?: string[];
@@ -49,7 +40,6 @@ export function TraceErrorFilters({
   const [search, setSearch] = useState(filters.service ?? '');
   const [job, setJob] = useState(filters.job ?? '');
   const [traceError, setTraceError] = useState('');
-  const [kind, setKind] = useState<ErrorKind | ''>(filters.kind ?? '');
   const [status, setStatus] = useState(filters.status?.toString() ?? '');
   const [startDate, setStartDate] = useState(filters.startDate ?? '');
   const [endDate, setEndDate] = useState(filters.endDate ?? '');
@@ -75,7 +65,6 @@ export function TraceErrorFilters({
     }
     const value: TraceErrorFiltersValue = { ...range };
     if (searchValue) value.service = searchValue;
-    if (kind) value.kind = kind;
     if (status) value.status = Number(status);
     onApply(value);
   }
@@ -84,7 +73,6 @@ export function TraceErrorFilters({
     setSearch('');
     setJob('');
     setTraceError('');
-    setKind('');
     setStatus('');
     setStartDate('');
     setEndDate('');
@@ -129,22 +117,6 @@ export function TraceErrorFilters({
               setTraceError('');
             }}
           />
-        </div>
-        <div className={styles.field}>
-          <label htmlFor={`${formId}-kind`}>错误类型</label>
-          <select
-            id={`${formId}-kind`}
-            className="form-select form-select-sm"
-            value={kind}
-            onChange={(event) => setKind(event.target.value as ErrorKind | '')}
-          >
-            <option value="">全部类型</option>
-            {Object.entries(kindOptions).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
         </div>
         <label className={`${styles.field} ${styles.status}`}>
           <span>HTTP 状态码</span>

@@ -929,3 +929,35 @@ it('uses individual departure stems for parallel service branches after filterin
   expect(branches[0].from.x).toBeLessThan(branches[1].from.x);
   expect(branches[1].from.x).toBeLessThan(branches[2].from.x);
 });
+
+it('filters each call before grouping and keeps slower descendants and unknown durations', () => {
+  const roots = buildTraceCallTree([
+    row('api', 'root', 1, 'ServiceRequestLog', {}),
+    row('api', 'fast', 2, 'TraceMethod', {
+      kind: 'method',
+      name: 'A.read',
+      durationMs: 0.4,
+      parentSpanId: span(1),
+    }),
+    row('api', 'slow', 3, 'TraceMethod', {
+      kind: 'method',
+      name: 'A.read',
+      durationMs: 0.5,
+      parentSpanId: span(2),
+    }),
+    row('api', 'rpc', 4, 'RemoteClientBase', { durationMs: 0.1, parentSpanId: span(3) }),
+    row('other', 'service', 5, 'ServiceRequestLog', { durationMs: 2, parentSpanId: span(4) }),
+  ]);
+  const view = buildTraceCallView(roots, new Set(), 0.5);
+  expect(view.roots[0].children[0]).toMatchObject({
+    id: span(3),
+    viaHidden: 1,
+    children: [{ id: span(5), viaHidden: 1 }],
+  });
+  expect(buildUniqueTraceCallGraph(view).steps.map((step) => step.number)).toEqual([1, 3, 5]);
+  expect(buildTraceCallView(roots, new Set(['A.read']), 0.5).roots[0].children[0]).toMatchObject({
+    id: span(5),
+    viaHidden: 3,
+  });
+  expect(buildTraceCallView(roots, new Set(), 0).visibleMethodCount).toBe(2);
+});

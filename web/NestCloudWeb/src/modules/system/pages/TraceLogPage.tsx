@@ -87,6 +87,8 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
     }).sort((a, b) => b.root.startedAtMs - a.root.startedAtMs);
   }, [file]);
   const [ranking, setRanking] = useState(false);
+  const [minimum, setMinimum] = useState('');
+  const durationFilter = { value: minimum, onChange: setMinimum };
   const [waterfall, setWaterfall] = useState(false);
   const [filters, setFilters] = useState<TraceErrorFiltersValue>({});
   const query = useMutation({
@@ -103,8 +105,8 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
     retry: false,
   });
   const errors = useQuery({
-    queryKey: ['trace-logs', 'errors', sourceId, filters],
-    queryFn: ({ signal }) => api.errors(filters, signal),
+    queryKey: ['trace-logs', 'errors', sourceId, 'http', filters],
+    queryFn: ({ signal }) => api.errors({ ...filters, kind: 'http' }, signal),
     enabled: !showingTrace && !ranking && !showFiles,
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -115,7 +117,6 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
     if (
       next.job === filters.job &&
       next.service === filters.service &&
-      next.kind === filters.kind &&
       next.status === filters.status &&
       next.startDate === filters.startDate &&
       next.endDate === filters.endDate
@@ -131,6 +132,7 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
     const { job, startDate, endDate } = scope;
     const range: TraceLogScope = startDate && endDate ? { startDate, endDate } : {};
     if (job) range.job = job;
+    setMinimum('');
     setWaterfall(ranking);
     if (!ranking && job !== filters.job) setFilters({ ...filters, job });
     query.mutate({ traceId: id, range: job || range.startDate ? range : undefined });
@@ -296,7 +298,6 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
               !!file ||
               filters.job !== undefined ||
               filters.service !== undefined ||
-              filters.kind !== undefined ||
               filters.status !== undefined ||
               filters.startDate !== undefined
             }
@@ -346,6 +347,7 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
               </nav>
               {waterfall ? (
                 <TraceWaterfall
+                  durationFilter={durationFilter}
                   entries={query.data.list}
                   traceId={query.variables.traceId}
                   range={query.variables.range}
@@ -355,6 +357,7 @@ function TraceWorkspace({ controls, error }: { controls: React.ReactNode; error:
                   key={query.variables.traceId}
                   traceId={query.variables.traceId}
                   range={query.variables.range}
+                  durationFilter={durationFilter}
                   entries={query.data.list}
                   truncated={query.data.incompleteStructure}
                 />

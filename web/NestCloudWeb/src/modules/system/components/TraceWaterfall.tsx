@@ -1,9 +1,11 @@
+import { TraceDurationFilter, type DurationFilter } from './TraceDurationFilter';
 import { useTraceSource } from '../api/fileTraceSource';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { type TraceLogEntry, type TraceLogScope } from '../api/traceLogApi';
 import {
   buildTraceCallTree,
+  buildTraceCallView,
   formatTraceRequest,
   parseLog,
   traceCallStatus,
@@ -11,10 +13,8 @@ import {
 } from '../utils/traceLogPresentation';
 import styles from './TracePerformance.module.css';
 
-function timeline(entries: TraceLogEntry[]) {
-  const stack = buildTraceCallTree(entries)
-    .reverse()
-    .map((node) => ({ node, depth: 0 }));
+function timeline(roots: TraceCallNode[]) {
+  const stack = [...roots].reverse().map((node) => ({ node, depth: 0 }));
   const rows: {
     node: TraceCallNode;
     depth: number;
@@ -106,8 +106,21 @@ function Inspector({ node, traceId, range }: { node: TraceCallNode } & Omit<Prop
   );
 }
 
-export function TraceWaterfall({ entries, traceId, range }: Props) {
-  const { rows, start, total, longest } = useMemo(() => timeline(entries), [entries]);
+export function TraceWaterfall({
+  entries,
+  traceId,
+  range,
+  durationFilter,
+}: Props & { durationFilter?: DurationFilter }) {
+  const roots = useMemo(() => buildTraceCallTree(entries), [entries]);
+  const original = useMemo(() => timeline(roots), [roots]);
+  const { start, total } = original;
+  const minimumMs = Number(durationFilter?.value || 0);
+  const { rows, longest } = useMemo(
+    () =>
+      minimumMs > 0 ? timeline(buildTraceCallView(roots, new Set(), minimumMs).roots) : original,
+    [roots, minimumMs, original],
+  );
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [selected, setSelected] = useState(longest?.node.id ?? rows[0]?.node.id);
   const [full, setFull] = useState(false);
@@ -119,10 +132,9 @@ export function TraceWaterfall({ entries, traceId, range }: Props) {
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [full]);
-  const active = rows.find((row) => row.node.id === selected) ?? rows[0];
-  if (!active) return null;
-  const root = rows[0].node.row.parsed.fields;
-  const outcome = traceCallStatus(active.node.row.parsed, active.node.row.entry.level);
+  const active = rows.find((row) => row.node.id === selected) ?? longest ?? rows[0];
+  const root = original.rows[0]?.node.row.parsed.fields;
+  const outcome = active && traceCallStatus(active.node.row.parsed, active.node.row.entry.level);
   let hiddenDepth = Infinity;
   const visible = rows.filter((row) => {
     if (row.depth > hiddenDepth) return false;
@@ -134,7 +146,7 @@ export function TraceWaterfall({ entries, traceId, range }: Props) {
     <div className={styles.waterfall} data-full={full}>
       <section className={styles.panel}>
         <header className={styles.head}>
-          <strong>{rows[0].name}</strong>
+          <strong>{original.rows[0]?.name}</strong>
           {root?.status && (
             <span className={styles.badge} data-error={root.status >= 400}>
               HTTP {root.status}
@@ -142,6 +154,7 @@ export function TraceWaterfall({ entries, traceId, range }: Props) {
           )}
           <span>{new Date(start).toLocaleString('zh-CN')}</span>
           <b>总耗时 {ms(total)}</b>
+          {durationFilter && <TraceDurationFilter {...durationFilter} />}
           <button
             onClick={() =>
               setCollapsed(
@@ -155,6 +168,11 @@ export function TraceWaterfall({ entries, traceId, range }: Props) {
           </button>
           <button onClick={() => setFull(!full)}>{full ? '退出全屏' : '全屏'}</button>
         </header>
+        {!rows.length && (
+          <p role="status" className="text-center my-2">
+            没有符合筛选条件的调用
+          </p>
+        )}
         <div className={styles.scroll}>
           <div className={styles.chart}>
             <div className={styles.axis}>
@@ -226,38 +244,40 @@ export function TraceWaterfall({ entries, traceId, range }: Props) {
           </div>
         </div>
       </section>
-      <section className={styles.inspector}>
-        <header className={styles.head}>
-          <strong>{active.name}</strong>
-          <span className={styles.badge} data-error={outcome === 'failed'}>
-            {active.node.row.parsed.fields?.outcome === 'aborted'
-              ? '已中止'
-              : outcome === 'failed'
-                ? '失败'
-                : outcome === 'succeeded'
-                  ? '成功'
-                  : '未知'}
-          </span>
-          <span>{active.node.row.entry.service}</span>
-        </header>
-        <div className={styles.stats}>
-          <div>
-            开始偏移<b>{ms(active.at - start)}</b>
+      {active && (
+        <section className={styles.inspector}>
+          <header className={styles.head}>
+            <strong>{active.name}</strong>
+            <span className={styles.badge} data-error={outcome === 'failed'}>
+              {active.node.row.parsed.fields?.outcome === 'aborted'
+                ? '已中止'
+                : outcome === 'failed'
+                  ? '失败'
+                  : outcome === 'succeeded'
+                    ? '成功'
+                    : '未知'}
+            </span>
+            <span>{active.node.row.entry.service}</span>
+          </header>
+          <div className={styles.stats}>
+            <div>
+              开始偏移<b>{ms(active.at - start)}</b>
+            </div>
+            <div>
+              执行耗时<b>{active.duration === undefined ? '—' : ms(active.duration)}</b>
+            </div>
+            <div>
+              占总耗时
+              <b>
+                {total && active.duration !== undefined
+                  ? ((100 * active.duration) / total).toFixed(1) + '%'
+                  : '—'}
+              </b>
+            </div>
           </div>
-          <div>
-            执行耗时<b>{active.duration === undefined ? '—' : ms(active.duration)}</b>
-          </div>
-          <div>
-            占总耗时
-            <b>
-              {total && active.duration !== undefined
-                ? ((100 * active.duration) / total).toFixed(1) + '%'
-                : '—'}
-            </b>
-          </div>
-        </div>
-        <Inspector key={active.node.id} node={active.node} traceId={traceId} range={range} />
-      </section>
+          <Inspector key={active.node.id} node={active.node} traceId={traceId} range={range} />
+        </section>
+      )}
     </div>
   );
 }

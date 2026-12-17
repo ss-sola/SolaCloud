@@ -399,3 +399,26 @@ footer.head {
   color: var(--system-text);
   background: var(--system-panel);
 }
+
+.durationFilter,
+.durationFilter label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.durationFilter input {
+  background: transparent;
+  color: inherit;
+  width: 6.5rem;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 5px;
+  padding: 4px 8px;
+  height: 32px;
+  font: inherit;
+}
+.durationFilter input:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
