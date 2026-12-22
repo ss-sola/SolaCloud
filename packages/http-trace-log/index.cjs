@@ -15,7 +15,6 @@ const secretValue =
 const dataType = /^(?:multipart\/|application\/octet-stream\b|text\/event-stream\b)/i;
 const jsonType = /^(?:application\/(?:[\w.-]+\+)?json)(?:;|$)/i;
 const streamRoute = /\/(?:file\/upload(?:\/[^/?]+)?|chat\/send)\/?$/i;
-const traceQueryRoute = /\/system\/trace-logs(?:\/(?:detail|errors|ranking|slow|sources))?\/?$/i;
 const dictionaryItemRoute = /\/system\/dictionaries\/item\/?$/i;
 
 function isSecretKey(key) {
@@ -157,9 +156,8 @@ class HttpTraceLog {
       const path = (request.originalUrl ?? '').split('?', 1)[0];
       const skipBody =
         streamRoute.test(path) || dataType.test(request.headers?.['content-type'] ?? '');
-      const skipResponse = skipBody || traceQueryRoute.test(path);
       let responseBody;
-      if (!skipResponse && typeof response.json === 'function') {
+      if (!skipBody && typeof response.json === 'function') {
         const json = response.json;
         response.json = function (body) {
           if (!this.headersSent && !dataType.test(String(this.getHeader('content-type') ?? ''))) {
@@ -205,12 +203,11 @@ class HttpTraceLog {
                     )
                   : { state: request.body === undefined ? 'empty' : 'omitted' },
               responseHeaders: HttpTraceLog.headers(response.getHeaders?.() ?? {}),
-              responseBody:
-                streamed || skipResponse
-                  ? { state: 'skipped' }
-                  : noBody
-                    ? { state: 'empty' }
-                    : (jsonType.test(responseType) && responseBody) || { state: 'omitted' },
+              responseBody: streamed
+                ? { state: 'skipped' }
+                : noBody
+                  ? { state: 'empty' }
+                  : (jsonType.test(responseType) && responseBody) || { state: 'omitted' },
             },
           });
         }),

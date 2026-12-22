@@ -18,7 +18,7 @@ target "common" {
 target "backend" {
   inherits = ["common"]
   matrix = {
-    service = ["gateway-service", "system-service", "middleware-service", "rag-service", "call-graph-service"]
+    service = ["gateway-service", "system-service", "middleware-service", "rag-service"]
   }
   name   = service
   target = "service-image"

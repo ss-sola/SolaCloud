@@ -47,9 +47,8 @@ export class GatewayUpstreamService {
       }
     });
     if (!targets.length) return undefined;
-    // File chunks and active probe sessions belong to their respective host.
-    if ((service === UPSTREAM.file || service === UPSTREAM.callGraph) && targets.length !== 1)
-      return undefined;
+    // 分片仅保存在上传实例的本地磁盘。
+    if (service === UPSTREAM.file && targets.length !== 1) return undefined;
     const index = (this.offsets.get(service) ?? 0) % targets.length;
     this.offsets.set(service, index + 1);
     return targets[index];

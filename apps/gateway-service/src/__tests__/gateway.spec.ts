@@ -177,28 +177,18 @@ describe('gateway HTTP transport', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('routes the call graph controls and preserves streaming for probe events', () => {
+  it('does not forward observability routes after the NestCloud migration', () => {
     const routes = new GatewayRouteService();
     for (const action of ['scan', 'graph', 'start', 'stop']) {
-      expect(routes.find('POST', '/api/call-graph/' + action, '')).toEqual({
-        upstream: UPSTREAM.callGraph,
-      });
-      expect(routes.find('GET', '/api/call-graph/' + action, '')).toBeUndefined();
+      expect(routes.find('POST', '/api/call-graph/' + action, '')).toBeUndefined();
     }
-    expect(routes.find('GET', '/api/call-graph/events', 'sessionId=1')).toEqual({
-      upstream: UPSTREAM.callGraph,
-      streaming: true,
-    });
-    expect(routes.find('POST', '/api/call-graph/events', '')).toBeUndefined();
-  });
-
-  it('routes the exact error trace listing path through system-service', () => {
-    const routes = new GatewayRouteService();
-    expect(routes.find('GET', '/api/system/trace-logs/errors', '')).toEqual({
+    expect(routes.find('GET', '/api/call-graph/events', 'sessionId=1')).toBeUndefined();
+    for (const suffix of ['', '/detail', '/errors', '/sources', '/ranking', '/slow']) {
+      expect(routes.find('GET', '/api/system/trace-logs' + suffix, '')).toBeUndefined();
+    }
+    expect(routes.find('GET', '/api/system/operation-logs/list', '')).toEqual({
       upstream: UPSTREAM.system,
     });
-    expect(routes.find('POST', '/api/system/trace-logs/errors', '')).toBeUndefined();
-    expect(routes.find('GET', '/api/system/trace-logs/errors/other', '')).toBeUndefined();
   });
 
   it('exposes only the common runtime dictionary namespace through the gateway', async () => {
@@ -248,7 +238,6 @@ describe('gateway upstream discovery', () => {
     expect(upstreams.select(UPSTREAM.system, now)?.address.origin).toBe('http://127.0.0.1:3200');
     expect(upstreams.select(UPSTREAM.system, now)?.address.origin).toBe('http://127.0.0.1:3220');
     expect(upstreams.select(UPSTREAM.file, now)).toBeUndefined();
-    expect(upstreams.select(UPSTREAM.callGraph, now)).toBeUndefined();
     expect(upstreams.isReady(now + 45_001)).toBe(false);
     expect(upstreams.select(UPSTREAM.system, now + 45_001)).toBeUndefined();
   });
