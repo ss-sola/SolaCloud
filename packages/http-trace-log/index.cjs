@@ -9,13 +9,12 @@ const MAX_FIELDS = 80;
 const MAX_STRING = 1024;
 const protectedLoggers = new WeakSet();
 const secretKey =
-  /password|passwd|passphrase|pwd|token|secret|authorization|authentication|cookie|credential|^x?auth$|^x?authcode$|apikey|accesskey|privatekey|session(id|key|signature)?$|verificationcode|verifycode|captcha|otp$|signature|^sign$|^sig$|csrf|xsrf|idempotencykey|email|phone|mobile|idcard|bankaccount/i;
+  /password|passwd|passphrase|pwd|token|secret|authorization|authentication|cookie|credential|^x?auth$|^x?authcode$|apikey|accesskey|privatekey|session(id|key|signature)?$|verificationcode|verifycode|captcha|otp$|signature|^sign$|^sig$|csrf|xsrf|idempotencykey|^xnestlivecontext$|email|phone|mobile|idcard|bankaccount/i;
 const secretValue =
-  /\b(?:Bearer|Basic)\s+[^\s,;]+|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|-----BEGIN [^-]*PRIVATE KEY-----|:\/\/[^\s/@:]*:[^\s/@]+@|(?:password|passwd|token|secret|api[_-]?key|signature|sig|code_verifier|code_challenge|sessionid|captcha)["']?\s*(?:=|:|%3d|%3a)/i;
+  /\b(?:Bearer|Basic)\s+[^\s,;]+|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|-----BEGIN [^-]*PRIVATE KEY-----|:\/\/[^\s/@:]*:[^\s/@]+@|(?:password|passwd|token|secret|api[_-]?key|signature|sig|x[-_]?nest[-_]?live[-_]?context|code_verifier|code_challenge|sessionid|captcha)["']?\s*(?:=|:|%3d|%3a)/i;
 const dataType = /^(?:multipart\/|application\/octet-stream\b|text\/event-stream\b)/i;
 const jsonType = /^(?:application\/(?:[\w.-]+\+)?json)(?:;|$)/i;
 const streamRoute = /\/(?:file\/upload(?:\/[^/?]+)?|chat\/send)\/?$/i;
-const traceQueryRoute = /\/system\/trace-logs(?:\/detail)?\/?$/i;
 const dictionaryItemRoute = /\/system\/dictionaries\/item\/?$/i;
 
 function isSecretKey(key) {
@@ -157,9 +156,8 @@ class HttpTraceLog {
       const path = (request.originalUrl ?? '').split('?', 1)[0];
       const skipBody =
         streamRoute.test(path) || dataType.test(request.headers?.['content-type'] ?? '');
-      const skipResponse = skipBody || traceQueryRoute.test(path);
       let responseBody;
-      if (!skipResponse && typeof response.json === 'function') {
+      if (!skipBody && typeof response.json === 'function') {
         const json = response.json;
         response.json = function (body) {
           if (!this.headersSent && !dataType.test(String(this.getHeader('content-type') ?? ''))) {
@@ -205,12 +203,11 @@ class HttpTraceLog {
                     )
                   : { state: request.body === undefined ? 'empty' : 'omitted' },
               responseHeaders: HttpTraceLog.headers(response.getHeaders?.() ?? {}),
-              responseBody:
-                streamed || skipResponse
-                  ? { state: 'skipped' }
-                  : noBody
-                    ? { state: 'empty' }
-                    : (jsonType.test(responseType) && responseBody) || { state: 'omitted' },
+              responseBody: streamed
+                ? { state: 'skipped' }
+                : noBody
+                  ? { state: 'empty' }
+                  : (jsonType.test(responseType) && responseBody) || { state: 'omitted' },
             },
           });
         }),

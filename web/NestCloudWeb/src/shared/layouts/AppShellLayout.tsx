@@ -34,7 +34,12 @@ interface DomainMeta {
 
 function buildMenuTree(routes: RuntimeMenuRoute[]): MenuNode[] {
   return routes
-    .filter((item) => item.isEnabled !== false)
+    // 历史菜单可能指向已经迁出的页面，避免在侧栏生成无效的根路径链接。
+    .filter(
+      (item) =>
+        item.isEnabled !== false &&
+        (RouteRegistry.isGroup(item) || RouteRegistry.getPageConfig(item.routeName)),
+    )
     .map((item) => ({
       id: String(item.id),
       label: item.name,
@@ -42,7 +47,8 @@ function buildMenuTree(routes: RuntimeMenuRoute[]): MenuNode[] {
       children: buildMenuTree(item.children ?? []),
       isGroup: RouteRegistry.isGroup(item),
       iconUrl: resolveMenuIconUrl(item.icon),
-    }));
+    }))
+    .filter((item) => !item.isGroup || item.children.length > 0);
 }
 
 function getDepthStyle(depth: number): CSSProperties {
@@ -247,6 +253,7 @@ export function AppShellLayout() {
     <SystemPageFrameProvider initialState={initialFrameState}>
       <SystemPageFrame
         hideHeader={hideHeader}
+        viewportWorkspace={activeRouteMeta?.viewportWorkspace}
         toolbarRight={<TopbarActions />}
         sidebar={!hideAside && (
           <aside className="system-sidebar">

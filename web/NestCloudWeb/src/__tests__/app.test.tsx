@@ -998,6 +998,32 @@ describe('NestCloudWeb app', () => {
             menuTree: [
               {
                 id: 6,
+                code: 'trace-log-page',
+                name: '集中日志查询',
+                routeName: 'trace-log',
+                icon: 'operation-log',
+                isGroup: false,
+                children: [],
+              },
+              {
+                id: 5,
+                code: 'diagnostics',
+                name: '旧诊断分组',
+                isGroup: true,
+                children: [
+                  {
+                    id: 7,
+                    code: 'api-call-graph-page',
+                    name: '接口调用图',
+                    routeName: 'api-call-graph',
+                    icon: 'operation-log',
+                    isGroup: false,
+                    children: [],
+                  },
+                ],
+              },
+              {
+                id: 8,
                 code: 'operation-log-management',
                 name: '操作日志',
                 routeName: 'operation-log',
@@ -1088,6 +1114,9 @@ describe('NestCloudWeb app', () => {
     ]);
 
     const view = await renderApp('/system/operation-log');
+    expect(await screen.findByRole('link', { name: '操作日志' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /集中日志|接口调用图/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /旧诊断分组/ })).toBeNull();
 
     expect(await screen.findByRole('button', { name: '查询' })).toBeInTheDocument();
     expect(await screen.findByText('字典资源')).toBeInTheDocument();

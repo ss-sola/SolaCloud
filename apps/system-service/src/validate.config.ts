@@ -6,15 +6,18 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  ArrayNotEmpty,
+  IsArray,
   IsUrl,
-  Matches,
   Min,
 } from 'class-validator';
 
 /** system-service 配置校验。继承 DatabaseConfig，额外校验 RegistryUrl。 */
 export class SystemServiceConfig extends DatabaseConfig {
-  @IsUrl({ require_tld: false })
-  RegistryUrl!: string;
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsUrl({ require_tld: false }, { each: true })
+  RegistryUrl!: string[];
 
   @IsString()
   @IsOptional()
@@ -66,18 +69,4 @@ export class SystemServiceConfig extends DatabaseConfig {
   @IsString()
   @IsOptional()
   AccountAvatarUploadScene?: string;
-
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() || undefined : value))
-  @IsOptional()
-  @IsUrl({
-    protocols: ['http', 'https'],
-    require_protocol: true,
-    require_tld: false,
-    disallow_auth: true,
-  })
-  TraceLogLokiUrl?: string;
-
-  @IsOptional()
-  @Matches(/^[a-zA-Z0-9_.:-]+$/)
-  TraceLogLokiJob?: string;
 }

@@ -47,7 +47,7 @@ export class GatewayUpstreamService {
       }
     });
     if (!targets.length) return undefined;
-    // File chunks and merged files are local to the single configured storage instance.
+    // 分片仅保存在上传实例的本地磁盘。
     if (service === UPSTREAM.file && targets.length !== 1) return undefined;
     const index = (this.offsets.get(service) ?? 0) % targets.length;
     this.offsets.set(service, index + 1);

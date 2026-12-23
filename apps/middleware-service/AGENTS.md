@@ -12,6 +12,6 @@
 
 ## BullMQ 上下文传递约束
 
-- `TaskQueueService.addJob` 和 `addRepeatableJob` 会自动从 `ContextService.getReq()` 捕获当前请求 header，存入 job data 的 `_headers` 字段，无需业务代码手动捕获。
-- Worker 处理函数必须通过 `createWorkerHandler` 包装，该方法从 `job.data._headers` 提取 header 并通过 `ContextService.setStore` 恢复异步上下文，使 `RemoteClientBase` 能正常获取 header 透传给下游服务。
-- 业务代码禁止手动调用 `ContextService.getReq()` 捕获 header 或直接在 worker 中使用裸 `fetch` 调用其他服务，统一通过 `TaskQueueService.addJob` + `RagServiceClient` 模式。
+- `TaskQueueService` 统一创建 BullMQ Queue 和遥测实例。Queue 和 Worker 使用同一实例配置原生 `telemetry`，由 BullMQ 保存和恢复链路元数据。
+- 业务可通过 `TaskQueueService.getQueue(name)` 获取 Queue 并直接调用 `queue.add(name, data)`。队列统一补充重试、退避及业务 RPC 所需请求头。业务不得手动注入链路标识或捕获请求头。
+- Worker 处理函数通过 `createWorkerHandler` 恢复业务 RPC 所需请求头。新任务复用 BullMQ 消费 span，旧任务沿用已有的传播头。跨服务调用统一使用 `RagServiceClient` 等 SDK 客户端。

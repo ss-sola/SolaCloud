@@ -1,4 +1,4 @@
-import { BaseService, ProjectException } from '@nest-cloud/sdk';
+import { BaseService, ProjectException, TraceMethod } from '@nest-cloud/sdk';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as fs from 'fs';
@@ -57,6 +57,10 @@ export class FileService extends BaseService<FileItem> {
     };
   }
 
+  @TraceMethod({
+    input: ({ id }: FileQueryForm) => ({ fileId: id }),
+    output: ({ id, size, status }: FileRecord) => ({ fileId: id, size, status }),
+  })
   async getDetail(query: FileQueryForm) {
     const entity = await this.findOne(query.id);
     if (!entity) {

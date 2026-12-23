@@ -834,6 +834,26 @@ describe('DictionaryService', () => {
     ).resolves.toEqual([]);
   });
 
+  it('keeps runtime dictionary limits editable as JSON numbers including zero', async () => {
+    const { service } = createService();
+    const namespace = 'system';
+    const aggregateKey = 'runtime_limits';
+    const calls = { namespace, aggregateKey, key: 'requestLimit' };
+    const snapshots = { namespace, aggregateKey, key: 'itemLimit' };
+    const query = createItemsQuery({ namespace, aggregateKey });
+    await service.upsertItem(calls, { value: 0 });
+    await service.upsertItem(snapshots, { value: 1000 });
+    const values = async () =>
+      Object.fromEntries(
+        (await service.listRuntimeItems(query)).map((item) => [item.key, item.value]),
+      );
+    expect(await values()).toEqual({ requestLimit: 0, itemLimit: 1000 });
+
+    await service.upsertItem(calls, { value: 25 });
+    await service.upsertItem(snapshots, { value: 0 });
+    expect(await values()).toEqual({ requestLimit: 25, itemLimit: 0 });
+  });
+
   // --- listNamespaces ---
 
   it('should list namespaces with item count summaries', async () => {

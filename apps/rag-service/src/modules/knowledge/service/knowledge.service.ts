@@ -1,4 +1,4 @@
-import { BaseService, getConfig, ProjectException } from '@nest-cloud/sdk';
+import { BaseService, getConfig, ProjectException, TraceMethod } from '@nest-cloud/sdk';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as fs from 'fs';
@@ -23,6 +23,12 @@ export interface AttachmentInput {
   mimeType?: string;
   filePath?: string;
   fileUrl?: string;
+}
+
+interface IngestAttachmentsOptions {
+  knowledgeBaseId: number;
+  attachments: AttachmentInput[];
+  createUser?: number;
 }
 
 /**
@@ -69,11 +75,14 @@ export class KnowledgeService extends BaseService<KnowledgeDocument> {
   }
 
   /** 接收附件数组，启动向量化处理 */
-  async ingestAttachments(options: {
-    knowledgeBaseId: number;
-    attachments: AttachmentInput[];
-    createUser?: number;
-  }): Promise<KnowledgeDocument[]> {
+  @TraceMethod({
+    input: ({ knowledgeBaseId, attachments }: IngestAttachmentsOptions) => ({
+      knowledgeBaseId,
+      attachmentCount: attachments.length,
+    }),
+    output: (documents: KnowledgeDocument[]) => ({ documentCount: documents.length }),
+  })
+  async ingestAttachments(options: IngestAttachmentsOptions): Promise<KnowledgeDocument[]> {
     const kb = await this.knowledgeBaseRepo.findOneBy({ id: options.knowledgeBaseId });
     if (!kb) {
       throw new ProjectException('知识库不存在');
@@ -218,6 +227,10 @@ export class KnowledgeService extends BaseService<KnowledgeDocument> {
     }
   }
 
+  @TraceMethod({
+    input: ({ fileId }: AttachmentInput) => ({ fileId: fileId ?? null }),
+    output: ({ fileId }: ResolvedAttachment) => ({ fileId }),
+  })
   private async resolveAttachment(attachment: AttachmentInput): Promise<ResolvedAttachment> {
     if (attachment.fileId) {
       return this.resolveAttachmentByFileId(attachment.fileId);
@@ -236,6 +249,10 @@ export class KnowledgeService extends BaseService<KnowledgeDocument> {
     };
   }
 
+  @TraceMethod({
+    input: (fileId: number) => ({ fileId }),
+    output: ({ fileId, fileUrl }: ResolvedAttachment) => ({ fileId, hasFileUrl: fileUrl !== null }),
+  })
   private async resolveAttachmentByFileId(fileId: number): Promise<ResolvedAttachment> {
     const response = await this.fileServiceClient.getFileDetail({ id: fileId });
     const file = response.data;

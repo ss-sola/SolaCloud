@@ -737,7 +737,8 @@ export class FileUploadSessionService extends BaseService<FileUploadSession> {
   private async notifyAttachmentDescription(fileItem: FileItem): Promise<void> {
     try {
       const fileUrl = this.fileStorageService.buildAccessUrls(fileItem.storagePath);
-      const result = await this.taskQueueService.addJob(ATTACHMENT_VECTORIZE_JOB_NAME, {
+      const queue = this.taskQueueService.getQueue(ATTACHMENT_VECTORIZE_JOB_NAME);
+      const result = await queue.add(ATTACHMENT_VECTORIZE_JOB_NAME, {
         fileId: fileItem.id,
         fileUrl: fileUrl.previewUrl,
         mimeType: fileItem.mimeType,

@@ -104,7 +104,7 @@ function createService(
   } as any;
 
   const taskQueue = {
-    addJob: vi.fn(),
+    getQueue: vi.fn().mockReturnValue({ add: vi.fn().mockResolvedValue({ id: 'description' }) }),
     addRepeatableJob: vi.fn(),
     ...overrides.taskQueue,
   } as any;
@@ -409,7 +409,6 @@ describe('FileUploadSessionService', () => {
         sessionRepository.save.mockImplementation(
           async (row: typeof saved) => (saved = { ...row }),
         );
-        taskQueue.addJob.mockResolvedValue({ id: 'description' });
         const service = new FileUploadSessionService(
           sessionRepository,
           fileService,
@@ -444,7 +443,14 @@ describe('FileUploadSessionService', () => {
         const replay = await service.mergeUpload(form);
         expect(replay.file).toEqual(first.file);
         expect(fileService.create).toHaveBeenCalledTimes(1);
-        expect(taskQueue.addJob).toHaveBeenCalledTimes(1);
+        expect(taskQueue.getQueue).toHaveBeenCalledExactlyOnceWith('attachment-vectorize');
+        const queue = taskQueue.getQueue.mock.results[0].value;
+        expect(queue.add).toHaveBeenCalledExactlyOnceWith('attachment-vectorize', {
+          fileId: first.file?.id,
+          fileUrl: first.file?.previewUrl,
+          mimeType: first.file?.mimeType,
+          fileName: first.file?.originalName,
+        });
         expect(await readFile(join(dir, replay.file!.storagePath))).toEqual(data);
         expect(
           await storage.listUploadedChunks({

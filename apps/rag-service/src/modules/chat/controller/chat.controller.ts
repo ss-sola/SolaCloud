@@ -1,6 +1,6 @@
 import { AuthDenied, ContextService, ProjectException, ResponseUtil, SessionAuthGuard } from '@nest-cloud/sdk';
 import { Body, Controller, Delete, Get, HttpStatus, Post, Query, Res, UseGuards } from '@nestjs/common';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { SSE_EVENT_TYPE } from '../chat.constants';
 import {
   CreateSessionForm,

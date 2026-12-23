@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "docker:build": "docker buildx bake --allow=fs.read=.. --file docker-bake.hcl --load",
     "start:gateway": "pnpm --dir ./apps/gateway-service start:dev",
     "start:system": "pnpm --dir ./apps/system-service start:dev",
     "start:middleware": "pnpm --dir ./apps/middleware-service start:dev",
@@ -15,27 +16,6 @@
     "test": "node ./scripts/run-tests.mjs",
     "tsgo": "node ./scripts/run-tsgo.mjs",
     "prepare": "husky"
-  },
-  "dependencies": {
-    "@bull-board/api": "^9.13.2",
-    "@bull-board/express": "^9.13.2",
-    "@nest-cloud/sdk": "file:../NestCloud-Sdk",
-    "@nestjs/common": "^12.6.0",
-    "@nestjs/serve-static": "^12.1.1",
-    "@nestjs/typeorm": "^12.0.3",
-    "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/auto-instrumentations-node": "^0.83.1",
-    "@opentelemetry/exporter-jaeger": "^2.12.0",
-    "@opentelemetry/instrumentation-express": "^0.73.0",
-    "@opentelemetry/instrumentation-http": "^0.301.2",
-    "@opentelemetry/sdk-node": "^0.301.2",
-    "bullmq": "^6.7.8",
-    "class-transformer": "^0.5.1",
-    "class-validator": "^0.15.1",
-    "express": "^5.3.0",
-    "pg": "^8.23.1",
-    "redis": "^6.3.1",
-    "typeorm": "^1.1.3"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "5.1.1",
