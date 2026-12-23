@@ -2,7 +2,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import { isIP } from 'node:net';
 import type { Request } from 'express';
 
-const hopHeaders = new Set([
+const strippedHeaders = new Set([
   'connection',
   'keep-alive',
   'proxy-connection',
@@ -12,6 +12,8 @@ const hopHeaders = new Set([
   'trailer',
   'transfer-encoding',
   'upgrade',
+  // 两端均不透传。向上游发起请求时只由 SDK 注入本次调用的内部上下文。
+  'x-nest-live-context',
 ]);
 
 export const GATEWAY_HOP_HEADER = 'x-solacloud-gateway-hop';
@@ -61,7 +63,7 @@ export class GatewayHeadersUtil {
 
   private static endToEnd(source: IncomingHttpHeaders): IncomingHttpHeaders {
     const headers = { ...source };
-    for (const name of hopHeaders) delete headers[name];
+    for (const name of strippedHeaders) delete headers[name];
     for (const name of (source.connection ?? '').split(','))
       delete headers[name.trim().toLowerCase()];
     return headers;

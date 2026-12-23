@@ -11,7 +11,6 @@
 !SolaCloud/apps/*/tsconfig*.json
 !SolaCloud/apps/*/nest-cli.json
 !SolaCloud/apps/*/src/**
-!SolaCloud/apps/*/runtime/**
 !SolaCloud/packages/http-trace-log/package.json
 !SolaCloud/packages/http-trace-log/*.cjs
 !SolaCloud/packages/http-trace-log/*.cts

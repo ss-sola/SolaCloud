@@ -32,12 +32,6 @@ const OnlineUserMonitorPage = lazy(async () => ({
 const OperationLogPage = lazy(async () => ({
   default: (await import('../../modules/system/pages/OperationLogPage')).OperationLogPage,
 }));
-const TraceLogPage = lazy(async () => ({
-  default: (await import('../../modules/system/pages/TraceLogPage')).TraceLogPage,
-}));
-const ApiCallGraphPage = lazy(async () => ({
-  default: (await import('../../modules/system/pages/ApiCallGraphPage')).ApiCallGraphPage,
-}));
 const PermissionPage = lazy(async () => ({
   default: (await import('../../modules/system/pages/PermissionPage')).PermissionPage,
 }));
@@ -197,32 +191,6 @@ const appRoutes: AppRoute[] = [
       description: '查询基础资源中心的变更留痕。',
       requiresAuth: true,
       permissions: [],
-      routeRoot: 'system',
-    },
-  },
-  {
-    name: 'trace-log',
-    path: '/system/trace-log',
-    component: TraceLogPage,
-    meta: {
-      title: '集中日志',
-      description: '查询错误链路、慢接口排行和调用耗时。',
-      requiresAuth: true,
-      permissions: ['system:trace-log:query'],
-      viewportWorkspace: true,
-      routeRoot: 'system',
-    },
-  },
-  {
-    name: 'api-call-graph',
-    path: '/system/api-call-graph',
-    component: ApiCallGraphPage,
-    meta: {
-      title: '接口调用图',
-      description: '浏览项目接口，查看方法调用关系和请求执行明细。',
-      viewportWorkspace: true,
-      requiresAuth: true,
-      permissions: ['system:call-graph:debug'],
       routeRoot: 'system',
     },
   },

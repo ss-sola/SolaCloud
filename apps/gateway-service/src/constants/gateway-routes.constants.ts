@@ -54,12 +54,6 @@ export const SYSTEM_ROUTES: RouteGroup = {
     'operation-logs',
     'operation-logs/list',
     'operation-logs/overview',
-    'trace-logs',
-    'trace-logs/detail',
-    'trace-logs/errors',
-    'trace-logs/sources',
-    'trace-logs/ranking',
-    'trace-logs/slow',
   ],
   POST: [
     'auth/login',
@@ -125,12 +119,46 @@ export const CHAT_ROUTES: RouteGroup = {
   DELETE: ['session'],
 };
 
-const CALL_GRAPH_ROUTES: RouteGroup = { POST: ['scan', 'graph', 'start', 'stop'] };
-
 export const GATEWAY_ROUTE_GROUPS = [
-  { prefix: '/api/call-graph/', routes: CALL_GRAPH_ROUTES, upstream: UPSTREAM.callGraph },
   { prefix: '/api/system/', routes: SYSTEM_ROUTES, upstream: UPSTREAM.system },
   { prefix: '/api/file/', routes: FILE_ROUTES, upstream: UPSTREAM.file },
   { prefix: '/api/knowledge/', routes: KNOWLEDGE_ROUTES, upstream: UPSTREAM.rag },
   { prefix: '/api/chat/', routes: CHAT_ROUTES, upstream: UPSTREAM.rag },
 ] as const;
+
+const DOCUMENT_PREFIX = '/api/knowledge/document/';
+
+/** 流式接口和动态路径也属于公开清单，路由匹配与实时监听共用同一份定义。 */
+export const GATEWAY_CUSTOM_ROUTES: readonly {
+  method: string;
+  path: string;
+  pattern?: RegExp;
+  route: GatewayRoute;
+}[] = [
+  {
+    method: 'POST',
+    path: '/api/chat/send',
+    route: { upstream: UPSTREAM.rag, streaming: true },
+  },
+  {
+    method: 'GET',
+    path: DOCUMENT_PREFIX + ':id',
+    pattern: new RegExp('^' + DOCUMENT_PREFIX + '[1-9]\\d*$'),
+    route: { upstream: UPSTREAM.rag },
+  },
+];
+
+/** 这些请求由 Express 中间件接管，无法通过扫描 Nest 控制器发现。 */
+export const GATEWAY_PROXY_ROUTES = [
+  ...GATEWAY_ROUTE_GROUPS.flatMap(({ prefix, routes }) =>
+    Object.entries(routes).flatMap(([method, paths]) =>
+      paths.map((path) => ({ method, path: prefix + path })),
+    ),
+  ),
+  ...GATEWAY_CUSTOM_ROUTES,
+].map(({ method, path }) => ({
+  method,
+  path,
+  controller: 'GatewayProxyService',
+  handler: 'forward',
+}));

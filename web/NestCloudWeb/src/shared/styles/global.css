@@ -1,5 +1,5 @@
 :root {
-  /* Shared with the trace diagram, which keeps its own dark canvas in both themes. */
+  /* Shared dark theme palette. */
   --wf-stage: #0d1219;
   --wf-surface: #19212d;
   --wf-raised: #202a38;

@@ -5,7 +5,7 @@ import { SystemPageFrame } from '../modules/system/pages/SystemPageFrame';
 import { SystemPageFrameProvider } from '../modules/system/pages/SystemPageFrameContext';
 
 const state = {
-  title: '接口调用图',
+  title: '工作区',
   description: '',
   serviceLabel: '',
   capabilityLabel: '',
@@ -21,12 +21,12 @@ function frame(viewportWorkspace: boolean) {
         sidebar={
           <aside className="system-sidebar">
             <nav>
-              <a href="#trace">链路日志</a>
+              <a href="#audit">操作日志</a>
             </nav>
           </aside>
         }
       >
-        <p>图内容</p>
+        <p>工作区内容</p>
       </SystemPageFrame>
     </SystemPageFrameProvider>
   );
@@ -34,9 +34,12 @@ function frame(viewportWorkspace: boolean) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('为接口调用图和集中日志启用工作区，按屏幕大小移动同一套导航', () => {
-  expect(getRouteByPath('/system/api-call-graph')?.meta.viewportWorkspace).toBe(true);
-  expect(getRouteByPath('/system/trace-log')?.meta.viewportWorkspace).toBe(true);
+it('移出的集中日志和接口调用图页面不再注册', () => {
+  expect(getRouteByPath('/system/api-call-graph')).toBeNull();
+  expect(getRouteByPath('/system/trace-log')).toBeNull();
+});
+
+it('工作区按屏幕大小移动同一套导航', () => {
   let narrow = true;
   const change = new EventTarget();
   vi.stubGlobal('matchMedia', () => ({
@@ -61,7 +64,7 @@ it('为接口调用图和集中日志启用工作区，按屏幕大小移动同�
   });
   expect(screen.queryByRole('button', { name: '管理菜单' })).toBe(null);
   expect(screen.container.querySelector('.system-workspace > .system-sidebar nav')).toBeTruthy();
-  expect(screen.getByRole('main')).toHaveTextContent('图内容');
+  expect(screen.getByRole('main')).toHaveTextContent('工作区内容');
   act(() => {
     narrow = true;
     change.dispatchEvent(new Event('change'));

@@ -90,15 +90,22 @@ describe('HTTP log details', () => {
         headers: {
           'content-type': 'application/json',
           cookie: 'cookie-plaintext',
+          'x-nest-live-context': 'request-live-plaintext',
           'x-example': 'ordinary',
         },
         query: { filter: 'active', access_token: 'query-plaintext' },
-        body: { nested: [{ password: 'password-plaintext', name: 'ordinary' }] },
+        body: {
+          nested: [{ password: 'password-plaintext', name: 'ordinary' }],
+          forwarded: 'X-Nest-Live-Context: body-live-plaintext',
+        },
       } as unknown as Request;
       const response = Object.assign(new EventEmitter(), {
         statusCode: status,
         getHeader: () => 'application/json',
-        getHeaders: () => ({ 'set-cookie': ['cookie-plaintext'] }),
+        getHeaders: () => ({
+          'set-cookie': ['cookie-plaintext'],
+          'X-Nest-Live-Context': 'response-live-plaintext',
+        }),
         json: vi.fn(),
       });
       SystemRequestLog.observe(request, response as unknown as Response, vi.fn());
@@ -107,7 +114,14 @@ describe('HTTP log details', () => {
       const record = write.mock.calls[0][0] as { httpDetails: Record<string, unknown> };
       expect(JSON.stringify(record)).not.toContain('-plaintext');
       expect(record.httpDetails).toMatchObject({
-        requestHeaders: { value: { cookie: '[REDACTED]', 'x-example': 'ordinary' } },
+        requestHeaders: {
+          value: {
+            cookie: '[REDACTED]',
+            'x-nest-live-context': '[REDACTED]',
+            'x-example': 'ordinary',
+          },
+        },
+        responseHeaders: { value: { 'X-Nest-Live-Context': '[REDACTED]' } },
         query: { value: { filter: 'active', access_token: '[REDACTED]' } },
         requestBody: { state: bodyState === 'skipped' ? 'skipped' : 'captured' },
         responseBody: { state: bodyState },

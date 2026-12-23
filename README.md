@@ -8,14 +8,13 @@ SolaCloud 将网关、系统管理、文件与任务和知识库服务组织在�
 | `apps/system-service`     | 登录、权限、账号、菜单、字典和监控 | `pnpm start:system`     |
 | `apps/middleware-service` | 文件上传、下载和异步任务           | `pnpm start:middleware` |
 | `apps/rag-service`        | 知识库、向量检索和聊天             | `pnpm start:rag`        |
-| `apps/call-graph-service` | 项目接口静态分析和运行时方法探针   | `pnpm start:call-graph` |
 | `web/NestCloudWeb`        | 业务管理前端                       | `pnpm start:web`        |
 
-接口调用图服务默认使用端口 3500，复用共享登录会话，部署在可信目标项目所在主机。现有系统库需安装接口调用图菜单补丁。[部署与使用](apps/call-graph-service/docs/接口调用图/部署与使用.md)
+集中日志和接口调用图在 NestCloud 控制台使用。SolaCloud 写入 TraceEvent V1，已有部署请参阅[迁移与回退说明](docs/project/部署与可观测性.md#可观测性迁移)。
 
 ## 本地开发
 
-在本仓库根目录运行 `pnpm run docker:build` 可构建五个后端服务和管理前端的 Linux 镜像。构建使用同级目录的 NestCloud-Sdk。注册中心在 NestCloud 仓库独立打包。单独打包、镜像标签和运行配置见[Docker 打包说明](docs/project/部署与可观测性.md#docker-镜像)。
+在本仓库根目录运行 `pnpm run docker:build` 可构建四个后端服务和管理前端的 Linux 镜像。构建使用同级目录的 NestCloud-Sdk。注册中心在 NestCloud 仓库独立打包。单独打包、镜像标签和运行配置见[Docker 打包说明](docs/project/部署与可观测性.md#docker-镜像)。
 
 将 `NestCloud-Sdk` 与 `SolaCloud` 放在同一父目录。使用 Node.js 24.16 或更高版本以及项目 `packageManager` 指定的 pnpm。在 SolaCloud 根目录执行以下命令。
 
