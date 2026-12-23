@@ -1,6 +1,6 @@
 {
   "name": "sola-cloud",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "scripts": {
     "docker:build": "docker buildx bake --allow=fs.read=.. --file docker-bake.hcl --load",
