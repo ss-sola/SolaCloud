@@ -115,6 +115,7 @@ describe('TaskQueueService', () => {
         authorization: 'test-authorization',
         cookie: 'test-session',
         traceparent: 'previous trace',
+        'X-Nest-Live-Context': 'temporary watch data',
         'idempotency-key': 'previous operation',
       },
     } as unknown as ReturnType<typeof ContextService.getOptionalReq>);

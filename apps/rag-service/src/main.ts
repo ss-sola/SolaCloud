@@ -7,6 +7,7 @@ HttpTraceLog.installSdkLogPolicy(AppLogger);
 
 void bootstrap({
   AppModule,
+  liveCallGraph: { mode: 'client', service: 'rag-service' },
   validateConfig: RagServiceConfig,
   http: { accessLog: false },
   configureApp: (app) => {

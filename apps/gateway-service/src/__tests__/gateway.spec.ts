@@ -1,9 +1,10 @@
-import { RegistryClientService, type ServiceInstance } from '@nest-cloud/sdk';
+import { ContextService, RegistryClientService, type ServiceInstance } from '@nest-cloud/sdk';
 import express from 'express';
 import { createServer, type Server, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GATEWAY_DEFAULTS, UPSTREAM } from '../constants/gateway.constants';
+import { GATEWAY_PROXY_ROUTES, GATEWAY_ROUTE_GROUPS } from '../constants/gateway-routes.constants';
 import { GatewayProxyService } from '../modules/proxy/gateway-proxy.service';
 import { GatewayRouteService } from '../modules/proxy/gateway-route.service';
 import { GatewayUpstreamService } from '../modules/proxy/gateway-upstream.service';
@@ -59,6 +60,40 @@ afterEach(async () => {
 });
 
 describe('gateway HTTP transport', () => {
+  it('only forwards the SDK live context for the selected request and never reflects it', async () => {
+    const header = 'x-nest-live-context';
+    const seen: unknown[] = [];
+    const origin = await gateway((request, response) => {
+      seen.push(request.headers[header]);
+      response.setHeader(header, 'internal-response');
+      response.end();
+    });
+    const send = async (path: string, method: string) => {
+      const response = await fetch(origin + path, {
+        method,
+        headers: { 'X-Nest-Live-Context': 'untrusted-browser' },
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.has(header)).toBe(false);
+      await response.text();
+    };
+    const createTrace = ContextService.createOutboundTrace.bind(ContextService);
+    const outbound = vi.spyOn(ContextService, 'createOutboundTrace');
+    try {
+      await send('/api/knowledge/document/12', 'GET');
+      outbound.mockImplementationOnce((name) => {
+        const trace = createTrace(name);
+        trace.headers[header] = 'sdk-selected';
+        return trace;
+      });
+      await send('/api/chat/send', 'POST');
+      await send('/api/chat/send', 'POST');
+      expect(seen).toEqual([undefined, 'sdk-selected', undefined]);
+    } finally {
+      outbound.mockRestore();
+    }
+  });
+
   it('preserves the original URL, multipart bytes, status, and distinct cookies', async () => {
     const body =
       '--test\r\nContent-Disposition: form-data; name="file"; filename="x.txt"\r\n\r\nabc\r\n--test--\r\n';
@@ -206,6 +241,39 @@ describe('gateway HTTP transport', () => {
 
     expect((await fetch(`${path}?namespace=common&aggregateKey=enabled-state`)).status).toBe(200);
     expect(upstream).toHaveBeenCalledOnce();
+  });
+});
+
+describe('gateway live route catalog', () => {
+  it('advertises the public proxy operations once, including streaming and document templates', () => {
+    const routes = new GatewayRouteService();
+    const keys = GATEWAY_PROXY_ROUTES.map(({ method, path, controller, handler }) => {
+      expect(controller).toBe(GatewayProxyService.name);
+      expect(handler).toBe('forward');
+      const query = path.endsWith('/dictionaries/runtime') ? 'namespace=common' : '';
+      expect(routes.find(method, path.replace(':id', '42'), query)).toBeDefined();
+      return method + ' ' + path;
+    });
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const { prefix, routes: group } of GATEWAY_ROUTE_GROUPS) {
+      for (const [method, paths] of Object.entries(group)) {
+        for (const path of paths) expect(keys).toContain(method + ' ' + prefix + path);
+      }
+    }
+    expect(keys).toContain('POST /api/chat/send');
+    expect(keys).toContain('GET /api/knowledge/document/:id');
+    expect(keys).not.toContain('POST /api/knowledge/ingest');
+    expect(keys).not.toContain('POST /api/file/batch-detail');
+    expect(routes.find('POST', '/api/chat/send', '')).toEqual({
+      streaming: true,
+      upstream: UPSTREAM.rag,
+    });
+    expect(routes.find('HEAD', '/api/knowledge/document/42', '')).toEqual({
+      upstream: UPSTREAM.rag,
+    });
+    for (const id of ['0', '01', '-3', 'abc', '1/extra']) {
+      expect(routes.find('GET', '/api/knowledge/document/' + id, '')).toBeUndefined();
+    }
   });
 });
 

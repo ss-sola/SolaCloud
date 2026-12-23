@@ -19,6 +19,7 @@ HttpTraceLog.installSdkLogPolicy(AppLogger);
 
 void bootstrap({
   AppModule,
+  liveCallGraph: { mode: 'client', service: 'middleware-service' },
   validateConfig: MiddlewareServiceConfig,
   http: { accessLog: false },
   configureApp: (app) => {

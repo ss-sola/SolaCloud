@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { GATEWAY_ROUTE_GROUPS, type GatewayRoute } from '../../constants/gateway-routes.constants';
-import { UPSTREAM } from '../../constants/gateway.constants';
+import {
+  GATEWAY_CUSTOM_ROUTES,
+  GATEWAY_ROUTE_GROUPS,
+  type GatewayRoute,
+} from '../../constants/gateway-routes.constants';
 
 const RUNTIME_DICTIONARY_PATH = '/api/system/dictionaries/runtime';
 const RUNTIME_DICTIONARY_QUERY_KEYS = new Set(['namespace', 'aggregateKey', 'keys']);
@@ -24,11 +27,13 @@ export class GatewayRouteService {
       )
         return undefined;
     }
-    if (verb === 'POST' && path === '/api/chat/send') {
-      return { upstream: UPSTREAM.rag, streaming: true };
-    }
-    if (verb === 'GET' && /^\/api\/knowledge\/document\/[1-9]\d*$/.test(path)) {
-      return { upstream: UPSTREAM.rag };
+    for (const entry of GATEWAY_CUSTOM_ROUTES) {
+      if (
+        entry.method === verb &&
+        (entry.pattern ? entry.pattern.test(path) : entry.path === path)
+      ) {
+        return entry.route;
+      }
     }
     const group = GATEWAY_ROUTE_GROUPS.find(({ prefix }) => path.startsWith(prefix));
     if (group?.routes[verb]?.includes(path.slice(group.prefix.length))) {

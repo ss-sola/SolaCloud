@@ -18,6 +18,7 @@ const STRIP_HEADERS = new Set([
   'content-length',
   'traceparent',
   'tracestate',
+  'x-nest-live-context',
   'x-operation-id',
   'idempotency-key',
 ]);
