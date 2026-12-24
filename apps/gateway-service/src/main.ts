@@ -10,7 +10,7 @@ HttpTraceLog.installSdkLogPolicy(AppLogger);
 
 void bootstrap({
   AppModule,
-  liveCallGraph: { mode: 'client', service: 'gateway-service', routes: GATEWAY_PROXY_ROUTES },
+  proxyRoutes: GATEWAY_PROXY_ROUTES,
   validateConfig: GatewayConfig,
   http: { bodyParser: false, cors: false, session: false, accessLog: false },
   configureApp: (app) => {
